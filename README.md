@@ -9,6 +9,7 @@
 </p>
 
 ---
+[![OctoCounts](https://api.octocounts.com/badge/WELCOMETTMATRIX/prim/branch/main)](https://octocounts.com/github/WELCOMETTMATRIX/prim/tree/main)
 
 ## ◈ Overview
 
