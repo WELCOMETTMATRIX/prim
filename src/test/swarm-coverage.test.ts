@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { CATEGORIES, type CategoryId } from "@/lib/trust";
 import {
+  AVENUE_HALF,
+  BLOCK_D,
   buildWorldLayout,
   dockPoint,
+  FRONT_MARGIN,
   onChip,
   pointAlong,
   SECTOR_BAYS,
+  sectorPatrol,
   spiderRoute,
   type Point,
 } from "@/lib/world-layout";
@@ -87,6 +91,83 @@ describe("Swarm coverage", () => {
     expect(coreHits).toBe(0);
     expect(outside).toBe(0);
   });
+
+  it("keeps each sector's own crew on its own chips and reaches every sector's back rows", () => {
+    const sim = new SwarmSim(layout, allocateSpiders(layout, SECTOR_BAYS * 11));
+    const prices = Float64Array.from({ length: layout.total }, (_, i) => 1 + i);
+    sim.ingestMarket(prices, new Float32Array(layout.total));
+    const deepest = layout.zones.map((zone) => {
+      let z = 0;
+      for (let i = zone.start; i < zone.start + zone.count; i++)
+        z = Math.max(z, Math.abs(layout.positions[i * 2 + 1]!));
+      return z;
+    });
+    const backVisited = new Set<number>();
+    const ownBusy = new Set<number>();
+    for (let t = 0; t < 180; t += 0.05) {
+      sim.step(0.05);
+      for (const token of sim.sampled) {
+        const zi = layout.zoneOf[token]!;
+        if (Math.abs(layout.positions[token * 2 + 1]!) > deepest[zi]! - 0.75) backVisited.add(zi);
+      }
+      sim.sampled.length = 0;
+      for (let s = 0; s < sim.count; s++) {
+        if (sim.state[s] === SpiderState.Idle || sim.state[s] === SpiderState.Patrolling) continue;
+        const own = sim.zone[s]!;
+        if (sim.target[s]! >= 0 && layout.zoneOf[sim.target[s]!] === own) ownBusy.add(own);
+      }
+    }
+    const ownDelivered = new Set<number>();
+    for (let s = 0; s < sim.count; s++) {
+      const token = sim.lastToken[s]!;
+      if (sim.trips[s]! > 0 && token >= 0 && layout.zoneOf[token] === sim.zone[s])
+        ownDelivered.add(sim.zone[s]!);
+    }
+    const active = layout.zones.filter((zone) => zone.count > 0).map((zone) => zone.index);
+    expect(active.filter((zi) => !ownBusy.has(zi))).toEqual([]);
+    expect(active.filter((zi) => !ownDelivered.has(zi))).toEqual([]);
+    // The back row of every sector is read in the first passes, not once the front is exhausted.
+    expect(active.filter((zi) => !backVisited.has(zi))).toEqual([]);
+  }, 120_000);
+
+  it("walks a ring road around every sector from its front lane to its back lane", () => {
+    for (const zone of layout.zones) {
+      let deepest = 0;
+      for (let i = zone.start; i < zone.start + zone.count; i++)
+        deepest = Math.max(deepest, Math.abs(layout.positions[i * 2 + 1]!));
+      expect(Math.abs(sectorPatrol(zone, 0)[2]![1])).toBeGreaterThan(deepest);
+      for (let lane = 0; lane < 3; lane++) {
+        const ring = sectorPatrol(zone, lane);
+        for (let i = 0; i < ring.length; i++) {
+          const a = ring[i]!,
+            b = ring[(i + 1) % ring.length]!;
+          for (let t = 0; t <= 1; t += 0.02) {
+            const x = a[0] + (b[0] - a[0]) * t,
+              z = a[1] + (b[1] - a[1]) * t;
+            expect(onChip(layout, x, z, 0.06)).toBe(false);
+            expect(Math.abs(x)).toBeLessThanOrEqual(layout.width / 2);
+            expect(Math.abs(z)).toBeLessThanOrEqual(layout.depth / 2);
+          }
+        }
+      }
+    }
+  });
+
+  it("sends idle crews down the back lane of every sector", () => {
+    const sim = new SwarmSim(layout, allocateSpiders(layout, SECTOR_BAYS * 11));
+    const back = layout.zones.map(
+      (zone) => AVENUE_HALF + Math.max(zone.depth, FRONT_MARGIN + BLOCK_D),
+    );
+    const reached = new Set<number>();
+    for (let t = 0; t < 120; t += 0.05) {
+      sim.step(0.05);
+      for (let s = 0; s < sim.count; s++) {
+        const zi = sim.zone[s]!;
+        if (Math.abs(sim.z[s]!) > back[zi]!) reached.add(zi);
+      }
+    }
+    expect(reached.size).toBe(layout.zones.length);
+  }, 120_000);
 
   it("lets spiders from one sector collect chips that belong to another", () => {
     const board = buildWorldLayout([

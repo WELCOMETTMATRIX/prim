@@ -3,6 +3,7 @@ import {
   dockPoint,
   onChip,
   pointAlong,
+  sectorPatrol,
   spiderRoute,
   SECTOR_BAYS,
   type Point,
@@ -117,7 +118,7 @@ export type SwarmSnapshot = {
   }[];
 };
 
-const ROUTE_POINTS = 10;
+const ROUTE_POINTS = 14;
 function mulberry(seed: number) {
   let a = seed >>> 0;
   return () => {
@@ -423,8 +424,12 @@ export class SwarmSim {
           this.pending[token] = 1;
           queue.push(token);
         }
-      // Longest-unvisited chips first.
-      queue.sort((a, b) => this.lastVisit[a]! - this.lastVisit[b]!);
+      // Longest-unvisited chips first. Equal ages follow a golden-ratio stride through the
+      // sector's own chip order, so every prefix of the queue covers the whole sector from the
+      // front rows to the back instead of only the rows nearest the base.
+      const start = this.layout.zones[packet.zone]!.start;
+      const stride = (token: number) => ((token - start + 0.5) * 0.6180339887498949) % 1;
+      queue.sort((a, b) => this.lastVisit[a]! - this.lastVisit[b]! || stride(a) - stride(b));
       base.queued = queue.length;
     }
   }
@@ -457,37 +462,29 @@ export class SwarmSim {
     this.routeIndex[s] = 1;
   }
 
+  /** A full lap of the sector ring road, starting from the corridor entry so no leg cuts across chips. */
   private setPatrolRoute(s: number, zoneIndex: number) {
-    const zone = this.layout.zones[zoneIndex]!;
-    const corners: Point[] = [
-      [zone.corridorX - 1.7, zone.side * 11],
-      [zone.corridorX + 1.7, zone.side * 11],
-      [zone.corridorX + 1.7, zone.side * 21],
-      [zone.corridorX - 1.7, zone.side * 21],
-    ];
-    const start = this.patrolIndex[s]! % corners.length;
-    const points: Point[] = [[this.x[s]!, this.z[s]!]];
-    for (let offset = 1; offset <= corners.length; offset++)
-      points.push(corners[(start + offset) % corners.length]!);
-    this.setRoute(s, points);
+    const corners = sectorPatrol(this.layout.zones[zoneIndex]!, this.patrolIndex[s]!);
+    this.setRoute(s, [[this.x[s]!, this.z[s]!], ...corners, corners[0]!]);
   }
 
   /**
-   * Stalest pending chip in any sector, so an idle spider in one sector can collect for another.
-   * The spider's own sector wins ties, then the closest sector; every sector's queue is sorted
-   * longest-unvisited first, so its head is that sector's stalest chip.
+   * Own sector first: a sector's crew works its own chips, so every sector keeps its spiders
+   * busy in its own rows from the front lane to the back. A worker with nothing left in its own
+   * queue helps the closest sector whose queue still holds its stalest pending chip.
    */
   private nextWork(spiderZone: number, x: number, z: number): number {
+    if (this.queues[spiderZone]!.length) return spiderZone;
     let chosen = -1;
     let bestAge = Infinity;
     let bestCost = Infinity;
     for (let zi = 0; zi < this.queues.length; zi++) {
       const queue = this.queues[zi]!;
-      if (!queue.length) continue;
+      if (!queue.length || zi === spiderZone) continue;
       const age = this.lastVisit[queue[0]!]!;
       if (age > bestAge) continue;
       const zone = this.layout.zones[zi]!;
-      const cost = zi === spiderZone ? -1 : Math.abs(zone.base[0] - x) + Math.abs(zone.base[1] - z);
+      const cost = Math.abs(zone.base[0] - x) + Math.abs(zone.base[1] - z);
       if (age < bestAge) {
         chosen = zi;
         bestAge = age;
@@ -509,12 +506,45 @@ export class SwarmSim {
     if (token === undefined) return false;
     this.bases[zoneIndex]!.queued = queue.length;
     this.target[s] = token;
-    this.setRoute(
-      s,
-      spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!, spiderZone),
-    );
+    // A patrolling worker reaches the corridor again along the nearer half of its ring before
+    // heading for a chip: a straight line from the outer or back lane would cut across chips.
+    const prefix = this.patrolExit(s);
+    const from: Point = prefix.at(-1) ?? [this.x[s]!, this.z[s]!];
+    const trip = spiderRoute(this.layout, token, from, this.lateral[s]!, spiderZone);
+    this.setRoute(s, [[this.x[s]!, this.z[s]!], ...prefix, ...trip.slice(1)]);
     this.state[s] = SpiderState.Outbound;
     return true;
+  }
+
+  /** Points that lead a patrolling worker off its ring by the shorter way, back to clear floor. */
+  private patrolExit(s: number): Point[] {
+    if (this.state[s] !== SpiderState.Patrolling) return [];
+    const offset = s * ROUTE_POINTS * 2;
+    const length = this.routeLength[s]!;
+    const next = Math.min(this.routeIndex[s]!, length - 1);
+    const at = (i: number): Point => [this.route[offset + i * 2]!, this.route[offset + i * 2 + 1]!];
+    const here: Point = [this.x[s]!, this.z[s]!];
+    const path = (indices: number[]) => {
+      const points: Point[] = [];
+      let total = 0;
+      let [px, pz] = here;
+      for (const i of indices) {
+        const point = at(i);
+        total += Math.hypot(point[0] - px, point[1] - pz);
+        points.push(point);
+        [px, pz] = point;
+      }
+      return { points, total };
+    };
+    const forward: number[] = [];
+    for (let i = next; i < length; i++) forward.push(i);
+    const backward: number[] = [];
+    for (let i = Math.min(next - 1, length - 1); i >= 0; i--) backward.push(i);
+    if (!forward.length) return backward.length ? path(backward).points : [];
+    if (!backward.length) return path(forward).points;
+    return path(forward).total <= path(backward).total
+      ? path(forward).points
+      : path(backward).points;
   }
 
   /** Walk along the current route. Returns true on arrival. */
@@ -569,7 +599,7 @@ export class SwarmSim {
         if (this.dispatch(s)) break;
         walking = true;
         if (this.walk(s, dt, this.speed[s]!)) {
-          this.patrolIndex[s] = (this.patrolIndex[s]! + 1) % 4;
+          this.patrolIndex[s] = (this.patrolIndex[s]! + 1) % 3;
           this.setPatrolRoute(s, zoneIndex);
         }
         break;

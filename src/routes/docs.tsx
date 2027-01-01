@@ -165,17 +165,19 @@ stop(); // stops polling and aborts the request in flight`}</pre>
         </p>
         <p>
           Workers move through idle, outbound, collecting, returning and unloading states; workers
-          without assignments patrol their category. Every sector is staffed with its own workers
-          and when a sector has no work waiting, its workers take the longest-unvisited chip in
-          another sector along the avenue lanes, so no sector is starved. A quote that is no longer
-          available fails the job without creating a reading. Pausing stops simulation time;
-          hiding the tab stops the renderer, while the pipeline keeps running in the background so
-          the swarm keeps collecting. Clicking a spider, or pressing I to cycle them, opens its
-          live dossier without stopping it. The world session keeps worker positions through quote
-          refreshes and temporary empty feeds. Every worker owns its
-          own parking bay behind the service lane, so a sector crew never crowds: sector crews match
-          the bay count, walkers keep a leg span of clear floor between each other, and the renderer
-          batches workers with instanced meshes.
+          without assignments walk a ring road around their own sector, from the front lane to the
+          lane behind its last row of chips. Every sector is staffed with a full crew that works its
+          own chips first, spreading its work orders across the whole sector, so the back rows are
+          served from the first pass. Only when a sector has no work waiting do its workers take the
+          longest-unvisited chip in another sector along the avenue lanes. A quote that is no longer
+          available fails the job without creating a reading. Pausing stops simulation time; hiding
+          the tab stops the renderer, while the pipeline keeps running in the background so the
+          swarm keeps collecting. Clicking a spider, or pressing I to cycle them, opens its live
+          dossier without stopping it. The world session keeps worker positions through quote
+          refreshes and temporary empty feeds. Every worker owns its own parking bay behind the
+          service lane, so a sector crew never crowds: sector crews match the bay count, walkers
+          keep a leg span of clear floor between each other, and the renderer batches workers with
+          instanced meshes.
         </p>
         <p>
           Headline labels are keyword rules, and the technical indicators run only on real provider
