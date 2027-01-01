@@ -24,4 +24,28 @@ describe("Evidence-based security", () => {
 });
 describe("Bounded spider allocation", () => {
   it.each([0, 1, 7, 20, 340])("never exceeds budget %i, including underfunded minimums", budget => { const layout = buildWorldLayout(["layer1", "meme", "stable", "watch"]); const counts = allocateSpiders(layout, budget); expect(counts.reduce((a,b) => a+b,0)).toBeLessThanOrEqual(budget); expect(counts.every(n => Number.isInteger(n) && n >= 0 && n <= 96)).toBe(true); });
+  it.each([180, 340])(
+    "staffs every active sector within the production budget %i",
+    (budget) => {
+      const layout = buildWorldLayout([
+        "layer1",
+        "infra",
+        "defi",
+        "ai",
+        "gaming",
+        "rwa",
+        "exchange",
+        "alt",
+        "meme",
+        "stable",
+        "watch",
+      ]);
+      const counts = allocateSpiders(layout, budget);
+      expect(counts).toHaveLength(layout.zones.length);
+      expect(counts.every((count) => count > 0)).toBe(true);
+      expect(counts.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(
+        budget,
+      );
+    },
+  );
 });
