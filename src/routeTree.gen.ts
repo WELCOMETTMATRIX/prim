@@ -10,33 +10,141 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as DocsRouteImport } from './routes/docs'
+import { Route as ApiPublicTokenLogoIdRouteImport } from './routes/api/public/token-logo/$id'
+import { Route as ApiPublicV1CategoriesRouteImport } from './routes/api/public/v1/categories'
+import { Route as ApiPublicV1EngineRouteImport } from './routes/api/public/v1/engine'
+import { Route as ApiPublicV1MarketRouteImport } from './routes/api/public/v1/market'
+import { Route as ApiPublicV1NetworkRouteImport } from './routes/api/public/v1/network'
+import { Route as ApiPublicV1NewsRouteImport } from './routes/api/public/v1/news'
+import { Route as ApiPublicV1TokensIdRouteImport } from './routes/api/public/v1/tokens.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicTokenLogoIdRoute = ApiPublicTokenLogoIdRouteImport.update({
+  id: '/api/public/token-logo/$id',
+  path: '/api/public/token-logo/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicV1CategoriesRoute = ApiPublicV1CategoriesRouteImport.update({
+  id: '/api/public/v1/categories',
+  path: '/api/public/v1/categories',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicV1EngineRoute = ApiPublicV1EngineRouteImport.update({
+  id: '/api/public/v1/engine',
+  path: '/api/public/v1/engine',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicV1MarketRoute = ApiPublicV1MarketRouteImport.update({
+  id: '/api/public/v1/market',
+  path: '/api/public/v1/market',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicV1NetworkRoute = ApiPublicV1NetworkRouteImport.update({
+  id: '/api/public/v1/network',
+  path: '/api/public/v1/network',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicV1NewsRoute = ApiPublicV1NewsRouteImport.update({
+  id: '/api/public/v1/news',
+  path: '/api/public/v1/news',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicV1TokensIdRoute = ApiPublicV1TokensIdRouteImport.update({
+  id: '/api/public/v1/tokens/$id',
+  path: '/api/public/v1/tokens/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/docs': typeof DocsRoute
+  '/api/public/token-logo/$id': typeof ApiPublicTokenLogoIdRoute
+  '/api/public/v1/categories': typeof ApiPublicV1CategoriesRoute
+  '/api/public/v1/engine': typeof ApiPublicV1EngineRoute
+  '/api/public/v1/market': typeof ApiPublicV1MarketRoute
+  '/api/public/v1/network': typeof ApiPublicV1NetworkRoute
+  '/api/public/v1/news': typeof ApiPublicV1NewsRoute
+  '/api/public/v1/tokens/$id': typeof ApiPublicV1TokensIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/docs': typeof DocsRoute
+  '/api/public/token-logo/$id': typeof ApiPublicTokenLogoIdRoute
+  '/api/public/v1/categories': typeof ApiPublicV1CategoriesRoute
+  '/api/public/v1/engine': typeof ApiPublicV1EngineRoute
+  '/api/public/v1/market': typeof ApiPublicV1MarketRoute
+  '/api/public/v1/network': typeof ApiPublicV1NetworkRoute
+  '/api/public/v1/news': typeof ApiPublicV1NewsRoute
+  '/api/public/v1/tokens/$id': typeof ApiPublicV1TokensIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/docs': typeof DocsRoute
+  '/api/public/token-logo/$id': typeof ApiPublicTokenLogoIdRoute
+  '/api/public/v1/categories': typeof ApiPublicV1CategoriesRoute
+  '/api/public/v1/engine': typeof ApiPublicV1EngineRoute
+  '/api/public/v1/market': typeof ApiPublicV1MarketRoute
+  '/api/public/v1/network': typeof ApiPublicV1NetworkRoute
+  '/api/public/v1/news': typeof ApiPublicV1NewsRoute
+  '/api/public/v1/tokens/$id': typeof ApiPublicV1TokensIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths:
+    | '/'
+    | '/docs'
+    | '/api/public/token-logo/$id'
+    | '/api/public/v1/categories'
+    | '/api/public/v1/engine'
+    | '/api/public/v1/market'
+    | '/api/public/v1/network'
+    | '/api/public/v1/news'
+    | '/api/public/v1/tokens/$id'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to:
+    | '/'
+    | '/docs'
+    | '/api/public/token-logo/$id'
+    | '/api/public/v1/categories'
+    | '/api/public/v1/engine'
+    | '/api/public/v1/market'
+    | '/api/public/v1/network'
+    | '/api/public/v1/news'
+    | '/api/public/v1/tokens/$id'
+  id:
+    | '__root__'
+    | '/'
+    | '/docs'
+    | '/api/public/token-logo/$id'
+    | '/api/public/v1/categories'
+    | '/api/public/v1/engine'
+    | '/api/public/v1/market'
+    | '/api/public/v1/network'
+    | '/api/public/v1/news'
+    | '/api/public/v1/tokens/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  DocsRoute: typeof DocsRoute
+  ApiPublicTokenLogoIdRoute: typeof ApiPublicTokenLogoIdRoute
+  ApiPublicV1CategoriesRoute: typeof ApiPublicV1CategoriesRoute
+  ApiPublicV1EngineRoute: typeof ApiPublicV1EngineRoute
+  ApiPublicV1MarketRoute: typeof ApiPublicV1MarketRoute
+  ApiPublicV1NetworkRoute: typeof ApiPublicV1NetworkRoute
+  ApiPublicV1NewsRoute: typeof ApiPublicV1NewsRoute
+  ApiPublicV1TokensIdRoute: typeof ApiPublicV1TokensIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +156,75 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/token-logo/$id': {
+      id: '/api/public/token-logo/$id'
+      path: '/api/public/token-logo/$id'
+      fullPath: '/api/public/token-logo/$id'
+      preLoaderRoute: typeof ApiPublicTokenLogoIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/v1/categories': {
+      id: '/api/public/v1/categories'
+      path: '/api/public/v1/categories'
+      fullPath: '/api/public/v1/categories'
+      preLoaderRoute: typeof ApiPublicV1CategoriesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/v1/engine': {
+      id: '/api/public/v1/engine'
+      path: '/api/public/v1/engine'
+      fullPath: '/api/public/v1/engine'
+      preLoaderRoute: typeof ApiPublicV1EngineRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/v1/market': {
+      id: '/api/public/v1/market'
+      path: '/api/public/v1/market'
+      fullPath: '/api/public/v1/market'
+      preLoaderRoute: typeof ApiPublicV1MarketRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/v1/network': {
+      id: '/api/public/v1/network'
+      path: '/api/public/v1/network'
+      fullPath: '/api/public/v1/network'
+      preLoaderRoute: typeof ApiPublicV1NetworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/v1/news': {
+      id: '/api/public/v1/news'
+      path: '/api/public/v1/news'
+      fullPath: '/api/public/v1/news'
+      preLoaderRoute: typeof ApiPublicV1NewsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/v1/tokens/$id': {
+      id: '/api/public/v1/tokens/$id'
+      path: '/api/public/v1/tokens/$id'
+      fullPath: '/api/public/v1/tokens/$id'
+      preLoaderRoute: typeof ApiPublicV1TokensIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  DocsRoute: DocsRoute,
+  ApiPublicTokenLogoIdRoute: ApiPublicTokenLogoIdRoute,
+  ApiPublicV1CategoriesRoute: ApiPublicV1CategoriesRoute,
+  ApiPublicV1EngineRoute: ApiPublicV1EngineRoute,
+  ApiPublicV1MarketRoute: ApiPublicV1MarketRoute,
+  ApiPublicV1NetworkRoute: ApiPublicV1NetworkRoute,
+  ApiPublicV1NewsRoute: ApiPublicV1NewsRoute,
+  ApiPublicV1TokensIdRoute: ApiPublicV1TokensIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

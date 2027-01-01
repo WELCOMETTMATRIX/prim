@@ -1,0 +1,9 @@
+import { describe, expect, it } from 'vitest';
+import { analyzeHeadline, normalizeIdentity, safePublicUrl} from '@/lib/engine-data';
+describe('Public live engine rules',()=>{
+  it('keeps every contract and network and full address',()=>{const address='0x'+'1234567890'.repeat(4);const d=normalizeIdentity({id:'a',name:'A',symbol:'A',type:'token',contracts:[{contract:address,platform:'ethereum',type:'ERC20'},{contract:'solana-address',platform:'solana'}]});expect(d.contracts.map(c=>c.address)).toEqual([address,'solana-address']);expect(d.network).toBe('ethereum, solana');});
+  it('never invents a token contract for a native blockchain',()=>{const d=normalizeIdentity({id:'btc-bitcoin',name:'Bitcoin',type:'coin'});expect(d.contracts).toEqual([]);expect(d.network).toBe('Bitcoin');});
+  it('includes social links and rejects dangerous URLs',()=>{const d=normalizeIdentity({links:{website:['https://example.org/'],facebook:['https://facebook.com/example'],bad:['javascript:alert(1)']},links_extended:[{type:'twitter',url:'https://x.com/example'}]});expect(d.links.map(l=>l.type)).toEqual(['website','facebook','twitter']);expect(safePublicUrl('https://user:password@example.com')).toBeNull();});
+  it('labels news with attributable evidence, not predictions',()=>{const e=analyzeHeadline({id:'1',title:'Ethereum upgrade launched',url:'https://example.org',source:'CoinDesk',publishedAt:null},[{id:'eth-ethereum',name:'Ethereum',symbol:'ETH'}]);expect(e.token).toBe('eth-ethereum');expect(e.kind).toBe('Development keyword');expect(e.evidence).toContain('not a prediction');});
+  it('does not match ambiguous ticker fragments or missing news',()=>{const e=analyzeHeadline({id:'1',title:'Other markets face a breach',url:'https://example.org',source:'CoinDesk',publishedAt:null},[{id:'eth-ethereum',name:'Ethereum',symbol:'ETH'}]);expect(e.token).toBeNull();expect(e.kind).toBe('Risk keyword');});
+});
