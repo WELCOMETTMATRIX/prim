@@ -20,13 +20,13 @@ describe("Token trust screening", () => {
     const thin = screenToken({ ...solid, volume24h: 40 }, now);
     expect(thin.listed && !thin.verified && [thin.trust.grade, thin.trust.score < 40, thin.trust.checks[0]?.pass]).toEqual(["U", true, false]);
   });
-  it("never lists scam patterns: no quote, stale quote, no market cap, wash trading, collapse, defunct", () => {
-    expect(reason({ price: NaN })).toBe("no-quote");
-    expect(reason({ lastUpdated: "2026-12-29T00:00:00Z" })).toBe("stale-quote");
-    expect(reason({ marketCap: 0 })).toBe("no-market-cap");
-    expect(reason({ volume24h: 5_000_000_000 })).toBe("wash-trading-pattern");
-    expect(reason({ change7d: -90 })).toBe("price-collapse");
-    expect(reason({ tags: ["defunct"] })).toBe("defunct");
+  it("keeps suspicious and incomplete records listed with explicit warnings", () => {
+    expect(reason({ price: NaN })).toBe("watch:no-quote");
+    expect(reason({ lastUpdated: "2026-12-29T00:00:00Z" })).toBe("watch:stale-quote");
+    expect(reason({ marketCap: 0 })).toBe("watch:no-market-cap");
+    expect(reason({ volume24h: 5_000_000_000 })).toBe("watch:wash-trading-pattern");
+    expect(reason({ change7d: -90 })).toBe("watch:price-collapse");
+    expect(reason({ tags: ["defunct"] })).toBe("watch:defunct");
   });
   it("scores large, liquid, long-lived tokens above small young ones", () => {
     const big = screenToken({ ...solid, volume24h: 2e9, marketCap: 5e11, firstDataAt: "2012-01-01T00:00:00Z" }, now);
@@ -62,11 +62,12 @@ describe("Token trust screening", () => {
     expect(registry.tokens.map((t) => [t.id, t.category, t.group, t.verified, t.watchReason])).toEqual([
       ["good", "meme", "Meme", true, null],
       ["thin", "watch", "Watch", false, "low-liquidity"],
+      ["wash", "watch", "Watch", false, "wash-trading-pattern"],
       ["lore-othercoin", "watch", "Watch", false, "unconfirmed-history"],
     ]);
     expect(registry.tokens[1]).toMatchObject({ type: "meme", typeLabel: "Meme Tokens" });
-    expect(registry.screening).toMatchObject({ scanned: 4, listed: 3, verified: 1, watch: 2, excluded: { "wash-trading-pattern": 1 } });
-    expect(registry.excludedById.get("wash")).toBe("wash-trading-pattern");
+    expect(registry.screening).toMatchObject({ scanned: 4, listed: 4, verified: 1, watch: 3, excluded: {} });
+    expect(registry.excludedById.get("wash")).toBe("watch:wash-trading-pattern");
   });
 });
 

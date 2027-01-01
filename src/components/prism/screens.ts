@@ -12,7 +12,7 @@ export type NetworkFeed = { fetchedAt: string; online: number; total: number; no
 const REASONS: Record<string, string> = {
   "low-liquidity": "under $25K daily volume", "low-market-cap": "market cap under $1M", "too-new": "under 30 days old",
   "low-trust-score": "trust score under 40", "stale-quote": "stale quote", "no-quote": "no quote",
-  "wash-trading-pattern": "wash-trading pattern", "price-collapse": "price collapse", defunct: "defunct", "no-market-cap": "no market cap", "unconfirmed-history": "no price history on record",
+  "wash-trading-pattern": "unusually high turnover (not proof of wash trading)", "price-collapse": "price collapse", defunct: "defunct", "no-market-cap": "no market cap", "unconfirmed-history": "no price history on record",
 };
 export const reasonLabel = (reason: string) => REASONS[reason] ?? reason;
 
@@ -105,13 +105,13 @@ export function drawCoreScreen(c: CanvasRenderingContext2D, sim: SwarmSim, netwo
     c.fillStyle = SCENE.white; c.font = `600 54px ${MONO}`; c.fillText(value, x, y + 58, 430);
   });
   c.fillStyle = SCENE.goldBright; c.font = `600 24px ${MONO}`;
-  c.fillText("VERIFIED REGISTRY", x0, 600);
+  c.fillText("MARKET REGISTRY", x0, 600);
   c.fillStyle = SCENE.silk; c.font = `500 27px ${SANS}`;
   if (screening) {
     c.fillText(`${(screening.verified ?? screening.listed).toLocaleString("en-US")} verified  ·  ${(screening.watch ?? 0).toLocaleString("en-US")} unverified on watch  ·  ${screening.scanned.toLocaleString("en-US")} records scanned`, x0, 644, 900);
     const top = Object.entries(screening.excluded).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([reason, count]) => `${count} ${reasonLabel(reason)}`);
     c.fillStyle = SCENE.silkDim; c.font = `500 23px ${SANS}`;
-    c.fillText(`Removed: ${top.join("  ·  ")}`, x0, 684, 900);
+    c.fillText(top.length ? `Unlisted invalid identities: ${top.join("  ·  ")}` : "All identified records retained · market checks are not a security audit", x0, 684, 900);
   } else c.fillText("Screening the public market…", x0, 644);
 
   // Headlines

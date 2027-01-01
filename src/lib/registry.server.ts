@@ -148,7 +148,7 @@ export function buildRegistry(tickers: TickerRow[], tagsByCoin: Map<string, stri
       rules: {
         minDailyVolumeUsd: MIN_DAILY_VOLUME_USD, minMarketCapUsd: MIN_MARKET_CAP_USD, minAgeDays: MIN_AGE_DAYS,
         maxQuoteAgeHours: MAX_QUOTE_AGE_HOURS, maxDailyTurnover: MAX_TURNOVER, minTrustScore: MIN_TRUST_SCORE,
-        note: "Verified tokens pass every rule. Watchlist tokens are on record but fail one and are marked unverified. Rule-based screening of public market data. It lowers risk; it is not an audit and not financial advice.",
+        note: "Verified tokens pass every rule. Watchlist tokens are on record but fail one and are marked unverified. Rule-based screening of public market data. Missing data and unusual turnover do not prove fraud. It is not an audit and not financial advice.",
       },
     },
     tokens, excludedById,

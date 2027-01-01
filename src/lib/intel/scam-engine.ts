@@ -35,8 +35,8 @@ function metadataRules(obs: Observation, out: Draft[]) {
   const text = `${obs.name ?? ""} ${obs.symbol ?? ""}`;
   if (!text.trim()) return;
   if (LINK.test(text) && LURE.test(text)) {
-    out.push({ rule: "metadata.phishing-lure", category: "metadata", title: "Token name is a lure to a website", severity: "critical", confidence: 0.95, method: "metadata", proof: true,
-      evidence: [`The token calls itself "${text.trim().slice(0, 120)}"`, "A link combined with claim or reward wording is how wallet-draining airdrops reach victims"] });
+    out.push({ rule: "metadata.phishing-lure", category: "metadata", title: "Token name is a lure to a website", severity: "medium", confidence: 0.95, method: "metadata",
+      evidence: [`The token calls itself "${text.trim().slice(0, 120)}"`, "Claim wording with a link is a phishing warning, not proof the website or token is malicious"] });
   } else if (LINK.test(text)) {
     out.push({ rule: "metadata.link", category: "metadata", title: "Web link inside the token name", severity: "medium", confidence: 0.7, method: "metadata", evidence: [`Name or symbol: "${text.trim().slice(0, 120)}"`] });
   }
@@ -66,7 +66,8 @@ function transferRules(obs: Observation, out: Draft[]) {
   if (probe.reverted === probe.attempted && probe.attempted >= 2) {
     const controls = [...has(obs, "blacklist"), ...has(obs, "trading")];
     const traded = (obs.market?.pools ?? 0) > 0;
-    const confirmed = probe.attempted >= 3 && controls.length > 0 && traded;
+    // Plain transfers do not test a successful buy or a blocked sell. Never claim a honeypot from these alone.
+    const confirmed = false;
     out.push({ rule: "transfer.honeypot", category: "transfer", title: confirmed ? "Honeypot: holders can buy but cannot move it" : "Holders could not move the token in simulation", severity: confirmed ? "critical" : "high",
       confidence: confirmed ? 0.9 : 0.65, method: "simulation", proof: confirmed,
       evidence: [`${probe.reverted} of ${probe.attempted} recent holders failed a plain transfer`, ...failures.slice(0, 3),
@@ -120,13 +121,13 @@ function solanaRules(obs: Observation, out: Draft[]) {
 
 /** Changes between two reads of the same token. */
 function behaviourRules(obs: Observation, previous: Observation | undefined, out: Draft[]) {
-  if (!previous) return;
+  if (!previous || tokenKey(previous.chain, previous.address) !== tokenKey(obs.chain, obs.address)) return;
   const before = previous.market?.liquidityUsd ?? 0, after = obs.market?.liquidityUsd;
   if (before >= 25_000 && after !== undefined && after < before * 0.1) {
     out.push({ rule: "market.liquidity-removed", category: "market", title: "Most pool liquidity disappeared", severity: "high", confidence: 0.7, method: "third-party",
       evidence: [`$${Math.round(before).toLocaleString("en-US")} at ${previous.observedAt}`, `$${Math.round(after).toLocaleString("en-US")} at ${obs.observedAt}`, `Reported by ${obs.market!.source}`] });
   }
-  if (previous.totalSupply && obs.totalSupply && previous.totalSupply !== "0") {
+  if (previous.totalSupply && obs.totalSupply && /^\d+$/.test(previous.totalSupply) && /^\d+$/.test(obs.totalSupply) && previous.totalSupply !== "0") {
     const a = BigInt(previous.totalSupply), b = BigInt(obs.totalSupply);
     if (b > a + a / 10n) out.push({ rule: "supply.jump", category: "supply", title: "Supply grew by more than 10% between checks", severity: "medium", confidence: 0.9, method: "contract-call", evidence: [`${a} at block ${previous.block ?? "?"}`, `${b} at block ${obs.block ?? "?"}`] });
   }

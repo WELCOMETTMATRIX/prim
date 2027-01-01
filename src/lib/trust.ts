@@ -81,8 +81,8 @@ export type TrustGrade = "AAA" | "AA" | "A" | "B" | "U";
 export type TrustCheck = { id: string; label: string; pass: boolean; detail: string };
 export type Trust = { score: number; grade: TrustGrade; checks: TrustCheck[] };
 /**
- * `verified` tokens pass every rule. A token that is on record but fails a soft rule is still
- * listed, unverified (grade U), with the rule it failed. Scam patterns are not listed at all.
+ * `verified` tokens pass every rule. Every identified token remains
+ * listed, unverified (grade U) when a rule fails. Market anomalies never prove fraud.
  */
 export type Screening =
   | { listed: true; verified: true; trust: Trust }
@@ -103,20 +103,19 @@ export function gradeFor(score: number): TrustGrade {
 }
 
 /**
- * Hard rules keep a token out of the registry. Soft rules decide whether a listed token is
- * verified; the score ranks the verified ones.
+ * Rules decide market verification, never catalog membership or a scam verdict.
  * Liquidity 25, size 25, track record 20, stability 15, turnover health 15.
  */
 export function screenToken(input: TrustInput, now: number): Screening {
-  if (input.tags.includes("defunct")) return { listed: false, reason: "defunct" };
-  if (!finite(input.price) || input.price <= 0) return { listed: false, reason: "no-quote" };
   const quoteAge = input.lastUpdated ? (now - Date.parse(input.lastUpdated)) / 3_600_000 : NaN;
-  if (quoteAge > MAX_QUOTE_AGE_HOURS) return { listed: false, reason: "stale-quote" };
-  if (!(input.marketCap > 0)) return { listed: false, reason: "no-market-cap" };
-  const volume = input.volume24h > 0 ? input.volume24h : 0;
-  const turnover = volume / input.marketCap;
-  if (turnover > MAX_TURNOVER) return { listed: false, reason: "wash-trading-pattern" };
-  if (finite(input.change7d) && input.change7d <= -85) return { listed: false, reason: "price-collapse" };
+  const volume = finite(input.volume24h) && input.volume24h > 0 ? input.volume24h : 0;
+  const turnover = finite(input.marketCap) && input.marketCap > 0 ? volume / input.marketCap : NaN;
+  const warning = input.tags.includes("defunct") ? "defunct"
+    : !finite(input.price) || input.price <= 0 ? "no-quote"
+    : quoteAge > MAX_QUOTE_AGE_HOURS || quoteAge < 0 ? "stale-quote"
+    : !finite(input.marketCap) || input.marketCap <= 0 ? "no-market-cap"
+    : turnover > MAX_TURNOVER ? "wash-trading-pattern"
+    : finite(input.change7d) && input.change7d <= -85 ? "price-collapse" : null;
 
   const ageDays = input.firstDataAt ? (now - Date.parse(input.firstDataAt)) / DAY : NaN;
   const liquidity = 25 * logScale(volume, MIN_DAILY_VOLUME_USD, 100_000_000);
@@ -126,20 +125,20 @@ export function screenToken(input: TrustInput, now: number): Screening {
   const drawdown = finite(input.fromAthPercent) ? Math.max(0, (-input.fromAthPercent - 60) / 39) : 0.5;
   const stability = 15 * Math.max(0, 1 - Math.min(1, swing) * 0.6 - Math.min(1, drawdown) * 0.4);
   // Healthy markets trade a small share of their value each day; extremes in either direction score lower.
-  const turnoverHealth = 15 * (turnover > 1 ? Math.max(0, 1 - Math.log10(turnover)) : logScale(turnover, 0.0002, 0.01));
-  const score = Math.round(liquidity + size + record + stability + turnoverHealth);
+  const turnoverHealth = 15 * (finite(turnover) ? (turnover > 1 ? Math.max(0, 1 - Math.log10(turnover)) : logScale(turnover, 0.0002, 0.01)) : 0);
+  const score = Math.max(0, Math.min(100, Math.round(liquidity + size + record + stability + turnoverHealth)));
 
-  const reason = !(volume >= MIN_DAILY_VOLUME_USD) ? "low-liquidity"
+  const reason = warning ?? (!(volume >= MIN_DAILY_VOLUME_USD) ? "low-liquidity"
     : !(input.marketCap >= MIN_MARKET_CAP_USD) ? "low-market-cap"
     : ageDays < MIN_AGE_DAYS ? "too-new"
     : !finite(ageDays) || !finite(quoteAge) ? "unconfirmed-history"
-    : score < MIN_TRUST_SCORE ? "low-trust-score" : null;
+    : score < MIN_TRUST_SCORE ? "low-trust-score" : null);
 
   const checks: TrustCheck[] = [
     { id: "liquidity", label: "Daily liquidity", pass: volume >= MIN_DAILY_VOLUME_USD, detail: `${usd(volume)} traded in 24h (minimum ${usd(MIN_DAILY_VOLUME_USD)})` },
     { id: "size", label: "Market size", pass: input.marketCap >= MIN_MARKET_CAP_USD, detail: `${usd(input.marketCap)} market cap (minimum ${usd(MIN_MARKET_CAP_USD)})` },
     { id: "record", label: "Track record", pass: ageDays >= 365, detail: finite(ageDays) ? `${ageDays >= 730 ? `${(ageDays / 365).toFixed(1)} years` : `${Math.round(ageDays)} days`} of price history` : "No price history on record" },
-    { id: "turnover", label: "Turnover pattern", pass: turnover <= 1 && volume > 0, detail: `${(turnover * 100).toFixed(1)}% of market cap traded daily` },
+    { id: "turnover", label: "Turnover pattern", pass: turnover <= 1 && volume > 0, detail: finite(turnover) ? `${(turnover * 100).toFixed(1)}% of market cap traded daily; unusually high turnover is not proof of wash trading` : "Turnover unknown: market cap unreported" },
     { id: "stability", label: "Price stability", pass: swing < 0.5 && drawdown < 0.75, detail: `${finite(input.change7d) ? `${input.change7d.toFixed(1)}% in 7d` : "7d change unreported"}${finite(input.fromAthPercent) ? `, ${input.fromAthPercent.toFixed(0)}% from peak` : ""}` },
   ];
   if (reason) return { listed: true, verified: false, reason, trust: { score: Math.min(score, MIN_TRUST_SCORE - 1), grade: "U", checks } };

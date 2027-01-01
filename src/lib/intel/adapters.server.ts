@@ -56,8 +56,8 @@ export function readMint(address: string, account: ParsedAccount, endpoint: stri
   obs.symbol = text(meta?.["symbol"], 32);
   obs.decimals = typeof info["decimals"] === "number" ? info["decimals"] : null;
   obs.totalSupply = text(info["supply"]);
-  obs.mintAuthority = (info["mintAuthority"] as string | null | undefined) ?? null;
-  obs.freezeAuthority = (info["freezeAuthority"] as string | null | undefined) ?? null;
+  obs.mintAuthority = info["mintAuthority"] as string | null | undefined;
+  obs.freezeAuthority = info["freezeAuthority"] as string | null | undefined;
   obs.extensions = readExtensions(extensions);
   obs.codeHash = fingerprint(`${standard}:${obs.mintAuthority}:${obs.freezeAuthority}:${address}`);
   return obs;
@@ -78,6 +78,7 @@ async function solanaBlock(rpc: Rpc, slot: number): Promise<{ slot: number; bloc
 
 const solana: ProtocolAdapter = {
   discover: (chain, cursor) => withNode(chain, async (rpc) => {
+    if (await rpc.one("getGenesisHash") !== "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d") throw new Error("Node reports a different chain");
     const head = (await rpc.one("getSlot", [{ commitment: "finalized" }])) as number;
     const { slot, block } = await solanaBlock(rpc, Math.min(head, height(cursor) ?? head));
     const mints = new Map<string, boolean>();
@@ -95,6 +96,7 @@ const solana: ProtocolAdapter = {
     return { chain, endpoint: hostOf(rpc.url), head, fromBlock: slot, toBlock: slot, nextCursor: slot - 1, blocksRead: 1, blocksFailed: 0, items, fetchedAt: new Date().toISOString() };
   }),
   observe: (chain, address, offset) => withNode(chain, async (rpc) => {
+    if (await rpc.one("getGenesisHash") !== "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d") throw new Error("Node reports a different chain");
     const reply = (await rpc.one("getAccountInfo", [address, { encoding: "jsonParsed", commitment: "finalized" }])) as { context?: { slot?: number }; value?: ParsedAccount };
     const obs = readMint(address, reply.value ?? null, hostOf(rpc.url), new Date().toISOString());
     if (!obs) throw new Error("This address is not a token mint");
@@ -118,6 +120,10 @@ async function rest(chain: string, path: string, offset = 0): Promise<{ body: un
   for (let i = 0; i < list.length; i++) {
     const base = list[(i + offset) % list.length]!;
     try {
+      const identity = await fetch(`${base}/cosmos/base/tendermint/v1beta1/blocks/latest`, { signal: AbortSignal.timeout(4_000) });
+      if (!identity.ok) throw new Error("Chain identity unavailable");
+      const header = ((await readLimited(identity)) as { block?: { header?: { chain_id?: string } } }).block?.header;
+      if (header?.chain_id !== "cosmoshub-4") throw new Error("Node reports a different chain");
       const response = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(8_000), headers: { Accept: "application/json" } });
       if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
       return { body: await readLimited(response), endpoint: hostOf(base) };

@@ -11,6 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as DocsRouteImport } from './routes/docs'
+import { Route as TokensIndexRouteImport } from './routes/tokens.index'
+import { Route as TokensIdRouteImport } from './routes/tokens.$id'
 import { Route as ApiPublicTokenLogoIdRouteImport } from './routes/api/public/token-logo/$id'
 import { Route as ApiPublicV1CategoriesRouteImport } from './routes/api/public/v1/categories'
 import { Route as ApiPublicV1DiscoverRouteImport } from './routes/api/public/v1/discover'
@@ -30,6 +32,16 @@ const IndexRoute = IndexRouteImport.update({
 const DocsRoute = DocsRouteImport.update({
   id: '/docs',
   path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TokensIndexRoute = TokensIndexRouteImport.update({
+  id: '/tokens/',
+  path: '/tokens/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TokensIdRoute = TokensIdRouteImport.update({
+  id: '/tokens/$id',
+  path: '/tokens/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPublicTokenLogoIdRoute = ApiPublicTokenLogoIdRouteImport.update({
@@ -86,6 +98,8 @@ const ApiPublicV1TokensIdRoute = ApiPublicV1TokensIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/docs': typeof DocsRoute
+  '/tokens/$id': typeof TokensIdRoute
+  '/tokens/': typeof TokensIndexRoute
   '/api/public/token-logo/$id': typeof ApiPublicTokenLogoIdRoute
   '/api/public/v1/categories': typeof ApiPublicV1CategoriesRoute
   '/api/public/v1/discover': typeof ApiPublicV1DiscoverRoute
@@ -100,6 +114,8 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/docs': typeof DocsRoute
+  '/tokens/$id': typeof TokensIdRoute
+  '/tokens': typeof TokensIndexRoute
   '/api/public/token-logo/$id': typeof ApiPublicTokenLogoIdRoute
   '/api/public/v1/categories': typeof ApiPublicV1CategoriesRoute
   '/api/public/v1/discover': typeof ApiPublicV1DiscoverRoute
@@ -115,6 +131,8 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/docs': typeof DocsRoute
+  '/tokens/$id': typeof TokensIdRoute
+  '/tokens/': typeof TokensIndexRoute
   '/api/public/token-logo/$id': typeof ApiPublicTokenLogoIdRoute
   '/api/public/v1/categories': typeof ApiPublicV1CategoriesRoute
   '/api/public/v1/discover': typeof ApiPublicV1DiscoverRoute
@@ -131,6 +149,8 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/docs'
+    | '/tokens/$id'
+    | '/tokens/'
     | '/api/public/token-logo/$id'
     | '/api/public/v1/categories'
     | '/api/public/v1/discover'
@@ -145,6 +165,8 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/docs'
+    | '/tokens/$id'
+    | '/tokens'
     | '/api/public/token-logo/$id'
     | '/api/public/v1/categories'
     | '/api/public/v1/discover'
@@ -159,6 +181,8 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/docs'
+    | '/tokens/$id'
+    | '/tokens/'
     | '/api/public/token-logo/$id'
     | '/api/public/v1/categories'
     | '/api/public/v1/discover'
@@ -174,6 +198,8 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   DocsRoute: typeof DocsRoute
+  TokensIdRoute: typeof TokensIdRoute
+  TokensIndexRoute: typeof TokensIndexRoute
   ApiPublicTokenLogoIdRoute: typeof ApiPublicTokenLogoIdRoute
   ApiPublicV1CategoriesRoute: typeof ApiPublicV1CategoriesRoute
   ApiPublicV1DiscoverRoute: typeof ApiPublicV1DiscoverRoute
@@ -200,6 +226,20 @@ declare module '@tanstack/react-router' {
       path: '/docs'
       fullPath: '/docs'
       preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tokens/': {
+      id: '/tokens/'
+      path: '/tokens'
+      fullPath: '/tokens/'
+      preLoaderRoute: typeof TokensIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tokens/$id': {
+      id: '/tokens/$id'
+      path: '/tokens/$id'
+      fullPath: '/tokens/$id'
+      preLoaderRoute: typeof TokensIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/token-logo/$id': {
@@ -278,6 +318,8 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   DocsRoute: DocsRoute,
+  TokensIdRoute: TokensIdRoute,
+  TokensIndexRoute: TokensIndexRoute,
   ApiPublicTokenLogoIdRoute: ApiPublicTokenLogoIdRoute,
   ApiPublicV1CategoriesRoute: ApiPublicV1CategoriesRoute,
   ApiPublicV1DiscoverRoute: ApiPublicV1DiscoverRoute,

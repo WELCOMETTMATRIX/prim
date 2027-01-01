@@ -1,3 +1,4 @@
+import { networkById } from "./intel/networks";
 /** Direct JSON-RPC to public blockchain nodes. Keyless endpoints only; nothing is stored. */
 export type ChainKind = "evm" | "solana" | "bitcoin";
 export type Chain = { id: string; name: string; kind: ChainKind; coin: string; endpoints: string[]; platform?: RegExp };
@@ -15,7 +16,7 @@ export const CHAINS: readonly Chain[] = [
 
 export type NodeStatus = {
   id: string; name: string; kind: ChainKind; coin: string; endpoint: string; ok: boolean;
-  blockHeight: number | null; gasGwei: number | null; latencyMs: number | null; error: string | null;
+  blockHeight: number | null; gasGwei: number | null; latencyMs: number | null; error: string | null; identity: "confirmed" | "unchecked";
 };
 export type NetworkStatus = { fetchedAt: string; online: number; total: number; nodes: NodeStatus[] };
 
@@ -44,14 +45,18 @@ async function probe(chain: Chain, url: string): Promise<{ blockHeight: number; 
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const height = Number(await response.text());
     if (!Number.isInteger(height) || height <= 0) throw new Error("Invalid height");
+    const genesis = await fetch(`${url}/block-height/0`, { signal: AbortSignal.timeout(4_000) });
+    if (!genesis.ok || (await genesis.text()).trim() !== "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f") throw new Error("Node reports a different chain");
     return { blockHeight: height, gasGwei: null };
   }
   if (chain.kind === "solana") {
-    const [slot] = await rpc(url, [{ method: "getSlot" }]);
+    const [slot, genesis] = await rpc(url, [{ method: "getSlot" }, { method: "getGenesisHash" }]);
+    if (genesis !== "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d") throw new Error("Node reports a different chain");
     if (typeof slot !== "number" || slot <= 0) throw new Error("Invalid slot");
     return { blockHeight: slot, gasGwei: null };
   }
-  const [block, gas] = await rpc(url, [{ method: "eth_blockNumber" }, { method: "eth_gasPrice" }]);
+  const [block, gas, id] = await rpc(url, [{ method: "eth_blockNumber" }, { method: "eth_gasPrice" }, { method: "eth_chainId" }]);
+  if (hex(id) !== networkById(chain.id)?.chainId) throw new Error("Node reports a different chain");
   const height = hex(block);
   if (!(height > 0)) throw new Error("Invalid block");
   const gwei = hex(gas) / 1e9;
@@ -64,12 +69,12 @@ async function nodeStatus(chain: Chain): Promise<NodeStatus> {
     const started = Date.now();
     try {
       const head = await probe(chain, url);
-      return { id: chain.id, name: chain.name, kind: chain.kind, coin: chain.coin, endpoint: host(url), ok: true, ...head, latencyMs: Date.now() - started, error: null };
+      return { id: chain.id, name: chain.name, kind: chain.kind, coin: chain.coin, endpoint: host(url), ok: true, identity: "confirmed", ...head, latencyMs: Date.now() - started, error: null };
     } catch (error) {
       lastError = error instanceof Error ? error.message.slice(0, 80) : "Unavailable";
     }
   }
-  return { id: chain.id, name: chain.name, kind: chain.kind, coin: chain.coin, endpoint: host(chain.endpoints[0] ?? "https://unknown"), ok: false, blockHeight: null, gasGwei: null, latencyMs: null, error: lastError };
+  return { id: chain.id, name: chain.name, kind: chain.kind, coin: chain.coin, endpoint: host(chain.endpoints[0] ?? "https://unknown"), ok: false, identity: "unchecked", blockHeight: null, gasGwei: null, latencyMs: null, error: lastError };
 }
 
 let statusCache: { at: number; status: NetworkStatus } | undefined;
@@ -121,6 +126,8 @@ export async function verifyContract(platform: string, address: string, expected
   if (!chain || !/^0x[0-9a-fA-F]{40}$/.test(address)) return null;
   for (const url of chain.endpoints) {
     try {
+      const [identity] = await rpc(url, [{ method: "eth_chainId" }]);
+      if (hex(identity) !== networkById(chain.id)?.chainId) throw new Error("Node reports a different chain");
       const call = (data: string) => ({ method: "eth_call", params: [{ to: address, data }, "latest"] });
       const [code] = await rpc(url, [{ method: "eth_getCode", params: [address, "latest"] }]);
       const codeBytes = typeof code === "string" ? Math.max(0, (code.length - 2) / 2) : 0;

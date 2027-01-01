@@ -22,8 +22,8 @@ export const Route = createFileRoute("/api/public/v1/market")({
         const minTrust = Math.max(0, Math.min(100, Number(u.searchParams.get("minTrust")) || 0));
         return guarded(async () => {
           const registry = await loadRegistry();
-          // Verified tokens only, unless the caller asks for the unverified watchlist as well.
-          const watch = u.searchParams.get("include") === "watch" || category === "watch";
+          // All identified records by default. Verification is an explicit filter, not exclusion.
+          const watch = u.searchParams.get("include") !== "verified" || category === "watch";
           const compact = u.searchParams.get("compact") === "1";
           const data = registry.tokens.filter((t) => (watch || t.verified) && (!category || t.category === category) && t.trust.score >= minTrust).slice(0, limit)
             .map((t) => (compact ? { ...t, trust: { ...t.trust, checks: [] } } : t));

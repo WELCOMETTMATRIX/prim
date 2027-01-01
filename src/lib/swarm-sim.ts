@@ -35,9 +35,23 @@ function mulberry(seed: number) {
 
 /** Spiders per zone: more for larger zones (by square root, so small zones are still well staffed), within `minimum`..`maximum`. */
 export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 4, maximum = 96): number[] {
+  const limit = Math.max(0, Math.floor(Number.isFinite(budget) ? budget : 0));
+  const cap = Math.max(0, Math.floor(maximum));
+  const floor = Math.max(0, Math.min(cap, Math.floor(minimum)));
   const weights = layout.zones.map((zone) => Math.sqrt(zone.count));
-  const total = Math.max(1, weights.reduce((sum, w) => sum + w, 0));
-  return weights.map((weight) => Math.min(maximum, Math.max(minimum, Math.round((weight / total) * budget))));
+  const out = weights.map(() => 0);
+  let remaining = Math.min(limit, weights.length * cap);
+  // The total budget outranks the preferred minimum when there are too many zones.
+  for (let round = 0; round < floor && remaining; round++) {
+    for (let i = 0; i < out.length && remaining; i++) { out[i] = out[i]! + 1; remaining--; }
+  }
+  while (remaining) {
+    let chosen = -1, best = -Infinity;
+    weights.forEach((weight, i) => { const priority = out[i]! < cap ? weight / (out[i]! + 1) : -Infinity; if (priority > best) { best = priority; chosen = i; } });
+    if (chosen < 0) break;
+    out[chosen] = out[chosen]! + 1; remaining--;
+  }
+  return out;
 }
 
 export class SwarmSim {

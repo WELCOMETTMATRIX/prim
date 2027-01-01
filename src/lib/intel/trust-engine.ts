@@ -38,7 +38,7 @@ export function statusFor(findings: readonly Finding[], confidence: number, reco
   if (medium.some((f) => f.category === "identity" || f.category === "metadata" || f.rule.startsWith("transfer.partial")) || medium.length >= 3) return "suspicious";
   if (medium.length) return "warning";
   if (confidence < 0.5) return "insufficient_data";
-  if (recognized) return "verified";
+  if (recognized && confidence >= 0.8 && simulated) return "verified";
   return confidence >= 0.8 && simulated ? "no_known_issues" : "unverified";
 }
 
@@ -67,7 +67,7 @@ export function assess(obs: Observation, findings: Finding[]): TrustProfile {
   return {
     token: tokenKey(obs.chain, obs.address), chain: obs.chain, address: obs.address, name: obs.name, symbol: obs.symbol, standard: obs.standard,
     status, score, grade: gradeForScore(score), confidence, findings, positives,
-    missing: [...checks.filter((c) => !c.got).map((c) => `${c.label} not read`), ...(obs.market ? [] : ["Market data not available"]), ...NOT_AVAILABLE],
+    missing: [...checks.filter((c) => !c.got).map((c) => `${c.label} not read`), ...(obs.market ? [] : ["Market data not available"]), ...obs.unavailable, ...(obs.topHoldersPercent === null ? NOT_AVAILABLE : NOT_AVAILABLE.slice(1))],
     rulesVersion: RULES_VERSION, analyzedAt: obs.observedAt,
   };
 }
@@ -76,7 +76,7 @@ export function assess(obs: Observation, findings: Finding[]): TrustProfile {
  * Merges a fresh assessment with what was known: first-seen times are kept, findings that stopped
  * appearing are marked resolved (never deleted), and reviews stay dismissed.
  */
-export function mergeFindings(previous: readonly Finding[], next: readonly Finding[]): Finding[] {
+export function mergeFindings(previous: readonly Finding[], next: readonly Finding[], complete = true): Finding[] {
   const before = new Map(previous.map((f) => [f.id, f]));
   const out = next.map((f) => {
     const old = before.get(f.id);
@@ -86,7 +86,7 @@ export function mergeFindings(previous: readonly Finding[], next: readonly Findi
   for (const old of before.values()) {
     // A change seen once (an upgrade, a supply jump, drained liquidity) does not undo itself on the next read.
     const oneOff = old.rule === "market.liquidity-removed" || old.rule === "supply.jump" || old.rule === "upgrade.implementation-changed";
-    out.push(oneOff || old.state === "dismissed" ? old : { ...old, state: "resolved" as const });
+    out.push(!complete || oneOff || old.state === "dismissed" ? old : { ...old, state: "resolved" as const });
   }
   return out;
 }

@@ -1,3 +1,5 @@
+import { NETWORKS } from "@/lib/intel/networks";
+import { CHAINS } from "@/lib/rpc.server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); vi.useRealTimers(); });
@@ -90,13 +92,15 @@ describe("Keyless provider pipeline", () => {
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       await Promise.resolve();
       if (String(input).includes("/blocks/tip/height")) return new Response("100");
+      if (String(input).includes("/block-height/0")) return new Response("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+      const chain = CHAINS.find(c => c.endpoints.includes(String(input)));
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string }[];
-      return Response.json(calls.map(call => ({ id: call.id, result: call.method === "getSlot" ? 100 : "0x64" })));
+      return Response.json(calls.map(call => ({ id: call.id, result: call.method === "getSlot" ? 100 : call.method === "getGenesisHash" ? "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" : call.method === "eth_chainId" ? `0x${NETWORKS.find(n => n.id === chain?.id)?.chainId?.toString(16)}` : "0x64" })));
     });
     vi.stubGlobal("fetch", fetcher);
     const { networkStatus } = await import("@/lib/rpc.server");
     const results = await Promise.all([networkStatus(), networkStatus()]);
-    expect(fetcher).toHaveBeenCalledTimes(18);
+    expect(fetcher).toHaveBeenCalledTimes(20);
     for (const result of results) {
       expect(result.online).toBe(9);
       expect(result.nodes.every(node => node.blockHeight === 100)).toBe(true);
