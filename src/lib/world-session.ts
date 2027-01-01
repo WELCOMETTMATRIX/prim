@@ -1,6 +1,6 @@
 import type { CatalogAsset } from "./token-catalog";
 import { allocateSpiders, SwarmSim } from "./swarm-sim";
-import { buildWorldLayout, orderByCategory } from "./world-layout";
+import { buildWorldLayout, orderByCategory, SECTOR_BAYS } from "./world-layout";
 
 export type WorldState = {
   layout: ReturnType<typeof buildWorldLayout>;
@@ -36,7 +36,7 @@ export class WorldSession {
 
     const orderedAssets = orderByCategory(assets);
     const layout = buildWorldLayout(orderedAssets.map((asset) => asset.category));
-    const allocation = allocateSpiders(layout, budget);
+    const allocation = allocateSpiders(layout, Math.min(budget, layout.zones.length * SECTOR_BAYS));
     this.current = {
       layout,
       sim: new SwarmSim(layout, allocation),

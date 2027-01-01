@@ -1,4 +1,12 @@
-import { dockPoint, pointAlong, spiderRoute, type Point, type WorldLayout } from "./world-layout";
+import {
+  dockPoint,
+  onChip,
+  pointAlong,
+  spiderRoute,
+  SECTOR_BAYS,
+  type Point,
+  type WorldLayout,
+} from "./world-layout";
 
 /**
  * The swarm pipeline, with no rendering in it:
@@ -13,13 +21,52 @@ export const COLLECT_SECONDS = 0.9;
 export const UNLOAD_SECONDS = 0.5;
 export const UPLINK_INTERVAL = 1.5;
 export const TURN_RATE = 9;
+/** Closest two workers may walk side by side: a leg span plus a clear gap of floor. */
+export const SPIDER_SPACING = 0.58;
+/** Sideways speed a worker uses to keep that gap: gentler than walking, so it never stalls a route. */
+const SPACING_SPEED = 1.2;
+/** Hard cap on a sidestep as a share of that frame's walk, so a walker always keeps headway. */
+const SPACING_SHARE = 0.45;
+/** Furthest a walker may stray from the lane it is walking: keeps it clear of the chips. */
+const LANE_HALF_WIDTH = 0.12;
 
-export const enum SpiderState { Idle = 0, Outbound = 1, Collecting = 2, Returning = 3, Unloading = 4, Patrolling = 5 }
+export const enum SpiderState {
+  Idle = 0,
+  Outbound = 1,
+  Collecting = 2,
+  Returning = 3,
+  Unloading = 4,
+  Patrolling = 5,
+}
 export type PacketKind = "market" | "news" | "network" | "results";
-export type Packet = { zone: number; direction: 1 | -1; distance: number; payload: number; kind: PacketKind; tokens: number[] | null };
+export type Packet = {
+  zone: number;
+  direction: 1 | -1;
+  distance: number;
+  payload: number;
+  kind: PacketKind;
+  tokens: number[] | null;
+};
 export type Reading = { token: number; price: number; change: number; delta: number; at: number };
-export type BaseState = { queued: number; delivered: number; failed: number; outbox: number; received: number; readings: Reading[]; uplinkTimer: number; lastOrderAt: number };
-export type CoreState = { sent: number; processed: number; failed: number; packetsOut: number; packetsIn: number; headlines: number; nodeReports: number };
+export type BaseState = {
+  queued: number;
+  delivered: number;
+  failed: number;
+  outbox: number;
+  received: number;
+  readings: Reading[];
+  uplinkTimer: number;
+  lastOrderAt: number;
+};
+export type CoreState = {
+  sent: number;
+  processed: number;
+  failed: number;
+  packetsOut: number;
+  packetsIn: number;
+  headlines: number;
+  nodeReports: number;
+};
 
 const ROUTE_POINTS = 10;
 function mulberry(seed: number) {
@@ -36,18 +83,31 @@ function mulberry(seed: number) {
 /**
  * Spiders per sector: every sector gets at least `minimum` workers (the total budget outranks
  * that floor when it is too small), the rest follows sector size up to `maximum` parking bays.
+ * A sector can never hold more workers than it has bays, so no spider has to share a spot.
  */
-export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 50, maximum = 512): number[] {
-  if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError("Spider budget must be a non-negative integer");
+export function allocateSpiders(
+  layout: WorldLayout,
+  budget: number,
+  minimum = 24,
+  maximum = SECTOR_BAYS,
+): number[] {
+  if (!Number.isSafeInteger(budget) || budget < 0)
+    throw new RangeError("Spider budget must be a non-negative integer");
   const cap = Math.max(0, Math.floor(maximum));
   const floor = Math.max(0, Math.min(cap, Math.floor(minimum)));
   const zones = layout.zones;
-  if (budget > zones.length * cap) throw new RangeError(`Spider budget ${budget} exceeds the ${zones.length * cap} worker sector capacity`);
+  if (budget > zones.length * cap)
+    throw new RangeError(
+      `Spider budget ${budget} exceeds the ${zones.length * cap} worker sector capacity`,
+    );
   const out = zones.map(() => 0);
   let remaining = budget;
   // The total budget outranks the preferred minimum when there are too many zones.
   for (let round = 0; round < floor && remaining; round++) {
-    for (let i = 0; i < out.length && remaining; i++) { out[i] = out[i]! + 1; remaining--; }
+    for (let i = 0; i < out.length && remaining; i++) {
+      out[i] = out[i]! + 1;
+      remaining--;
+    }
   }
   const weight = (i: number) => Math.max(1, zones[i]!.count);
   while (remaining > 0) {
@@ -62,10 +122,15 @@ export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 5
       remaining -= take;
     }
     // Leftover seats go to the sectors with the largest fractional share.
-    const order = shares.map(({ i, share }) => ({ i, rest: share - Math.floor(share) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+    const order = shares
+      .map(({ i, share }) => ({ i, rest: share - Math.floor(share) }))
+      .sort((a, b) => b.rest - a.rest || a.i - b.i);
     for (const { i } of order) {
       if (!remaining) break;
-      if (out[i]! < cap) { out[i] = out[i]! + 1; remaining--; }
+      if (out[i]! < cap) {
+        out[i] = out[i]! + 1;
+        remaining--;
+      }
     }
     if (remaining === before) break;
   }
@@ -75,66 +140,120 @@ export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 5
 export class SwarmSim {
   readonly layout: WorldLayout;
   readonly count: number;
-  readonly x: Float32Array; readonly z: Float32Array; readonly heading: Float32Array;
+  readonly x: Float32Array;
+  readonly z: Float32Array;
+  readonly heading: Float32Array;
   /** Distance walked: drives the leg cycle. */
   readonly gait: Float32Array;
   /** 0 standing .. 1 walking, eased. */
   readonly moving: Float32Array;
   /** 0 empty .. 1 carrying a sample, eased. */
   readonly carry: Float32Array;
-  readonly state: Uint8Array; readonly zone: Uint8Array; readonly target: Int32Array;
-  private readonly speed: Float32Array; private readonly lateral: Float32Array; private readonly timer: Float32Array;
-  private readonly route: Float32Array; private readonly routeLength: Uint8Array; private readonly routeIndex: Uint8Array;
+  readonly state: Uint8Array;
+  readonly zone: Uint8Array;
+  readonly target: Int32Array;
+  private readonly speed: Float32Array;
+  private readonly lateral: Float32Array;
+  private readonly timer: Float32Array;
+  private readonly route: Float32Array;
+  private readonly routeLength: Uint8Array;
+  private readonly routeIndex: Uint8Array;
   private readonly patrolIndex: Uint8Array;
   private readonly carried: Float64Array;
   private readonly carriedChange: Float32Array;
-  readonly peerLinks: { from: number; to: number; token: number; price: number; change: number; at: number }[] = [];
+  readonly peerLinks: {
+    from: number;
+    to: number;
+    token: number;
+    price: number;
+    change: number;
+    at: number;
+  }[] = [];
   readonly peerReadings: (Reading | undefined)[];
   private peerTimer = 0;
   exchanges = 0;
   /** Each spider's own parking bay beside its base. */
-  private readonly dockX: Float32Array; private readonly dockZ: Float32Array;
+  private readonly dockX: Float32Array;
+  private readonly dockZ: Float32Array;
   readonly bases: BaseState[];
-  readonly core: CoreState = { sent: 0, processed: 0, failed: 0, packetsOut: 0, packetsIn: 0, headlines: 0, nodeReports: 0 };
+  readonly core: CoreState = {
+    sent: 0,
+    processed: 0,
+    failed: 0,
+    packetsOut: 0,
+    packetsIn: 0,
+    headlines: 0,
+    nodeReports: 0,
+  };
   readonly packets: Packet[] = [];
   /** Chips sampled since the renderer last drained this list. */
   readonly sampled: number[] = [];
   time = 0;
-  private readonly price: Float64Array; private readonly change: Float32Array; private readonly lastSample: Float64Array;
-  private readonly pending: Uint8Array; private readonly lastVisit: Float32Array;
+  private readonly price: Float64Array;
+  private readonly change: Float32Array;
+  private readonly lastSample: Float64Array;
+  private readonly pending: Uint8Array;
+  private readonly lastVisit: Float32Array;
   private readonly queues: number[][];
   private readonly random: () => number;
   private readonly peerBuckets = new Map<number, number[]>();
   private readonly activePeerBuckets: number[] = [];
   private readonly peerBucketStride: number;
+  private readonly spacingBuckets = new Map<number, number[]>();
+  private readonly activeSpacingBuckets: number[] = [];
+  private readonly spacingStride: number;
 
   constructor(layout: WorldLayout, perZone: readonly number[], seed = 7) {
     this.layout = layout;
     this.random = mulberry(seed);
     this.count = layout.zones.reduce((sum, _zone, i) => sum + (perZone[i] ?? 0), 0);
     const n = this.count;
-    this.x = new Float32Array(n); this.z = new Float32Array(n); this.heading = new Float32Array(n);
-    this.gait = new Float32Array(n); this.moving = new Float32Array(n); this.carry = new Float32Array(n);
-    this.state = new Uint8Array(n); this.zone = new Uint8Array(n); this.target = new Int32Array(n).fill(-1);
-    this.speed = new Float32Array(n); this.lateral = new Float32Array(n); this.timer = new Float32Array(n);
-    this.route = new Float32Array(n * ROUTE_POINTS * 2); this.routeLength = new Uint8Array(n); this.routeIndex = new Uint8Array(n);
+    this.x = new Float32Array(n);
+    this.z = new Float32Array(n);
+    this.heading = new Float32Array(n);
+    this.gait = new Float32Array(n);
+    this.moving = new Float32Array(n);
+    this.carry = new Float32Array(n);
+    this.state = new Uint8Array(n);
+    this.zone = new Uint8Array(n);
+    this.target = new Int32Array(n).fill(-1);
+    this.speed = new Float32Array(n);
+    this.lateral = new Float32Array(n);
+    this.timer = new Float32Array(n);
+    this.route = new Float32Array(n * ROUTE_POINTS * 2);
+    this.routeLength = new Uint8Array(n);
+    this.routeIndex = new Uint8Array(n);
     this.patrolIndex = new Uint8Array(n);
     this.carried = new Float64Array(n);
     this.carriedChange = new Float32Array(n);
     this.peerReadings = Array.from({ length: n });
-    this.dockX = new Float32Array(n); this.dockZ = new Float32Array(n);
-    this.price = new Float64Array(layout.total).fill(NaN); this.change = new Float32Array(layout.total).fill(NaN);
+    this.dockX = new Float32Array(n);
+    this.dockZ = new Float32Array(n);
+    this.price = new Float64Array(layout.total).fill(NaN);
+    this.change = new Float32Array(layout.total).fill(NaN);
     this.lastSample = new Float64Array(layout.total).fill(NaN);
-    this.pending = new Uint8Array(layout.total); this.lastVisit = new Float32Array(layout.total).fill(-1);
+    this.pending = new Uint8Array(layout.total);
+    this.lastVisit = new Float32Array(layout.total).fill(-1);
     this.queues = layout.zones.map(() => []);
     this.peerBucketStride = Math.ceil(layout.width / 1.8) + 4;
-    this.bases = layout.zones.map(() => ({ queued: 0, delivered: 0, failed: 0, outbox: 0, received: 0, readings: [], uplinkTimer: 0, lastOrderAt: -1 }));
+    this.spacingStride = Math.ceil(layout.width / SPIDER_SPACING) + 4;
+    this.bases = layout.zones.map(() => ({
+      queued: 0,
+      delivered: 0,
+      failed: 0,
+      outbox: 0,
+      received: 0,
+      readings: [],
+      uplinkTimer: 0,
+      lastOrderAt: -1,
+    }));
     let s = 0;
     layout.zones.forEach((zone, zi) => {
       for (let k = 0; k < (perZone[zi] ?? 0); k++, s++) {
         this.zone[s] = zi;
         const home = dockPoint(zone, k);
-        this.x[s] = this.dockX[s] = home[0]; this.z[s] = this.dockZ[s] = home[1];
+        this.x[s] = this.dockX[s] = home[0];
+        this.z[s] = this.dockZ[s] = home[1];
         this.heading[s] = this.dockHeading(s);
         this.speed[s] = SPIDER_SPEED * (0.8 + this.random() * 0.45);
         this.lateral[s] = 0.25 + this.random() * 0.75;
@@ -145,7 +264,9 @@ export class SwarmSim {
 
   /** Parked spiders face the corridor, ready to leave. */
   private dockHeading(s: number) {
-    return this.dockX[s]! < this.layout.zones[this.zone[s]!]!.corridorX ? Math.PI / 2 : -Math.PI / 2;
+    return this.dockX[s]! < this.layout.zones[this.zone[s]!]!.corridorX
+      ? Math.PI / 2
+      : -Math.PI / 2;
   }
 
   /** New quotes reach the core; one work-order packet per zone leaves on its cable. */
@@ -154,26 +275,50 @@ export class SwarmSim {
     for (let i = 0; i < this.layout.total; i++) {
       const next = prices[i] ?? NaN;
       const moved = !(next === this.price[i]);
-      this.price[i] = next; this.change[i] = changes[i] ?? NaN;
-      if (Number.isFinite(next) && (moved || !Number.isFinite(this.lastSample[i]!))) orders[this.layout.zoneOf[i] ?? 0]!.push(i);
+      this.price[i] = next;
+      this.change[i] = changes[i] ?? NaN;
+      if (Number.isFinite(next) && (moved || !Number.isFinite(this.lastSample[i]!)))
+        orders[this.layout.zoneOf[i] ?? 0]!.push(i);
     }
-    orders.forEach((tokens, zone) => { if (tokens.length) this.send({ zone, direction: 1, distance: 0, payload: tokens.length, kind: "market", tokens }); });
+    orders.forEach((tokens, zone) => {
+      if (tokens.length)
+        this.send({
+          zone,
+          direction: 1,
+          distance: 0,
+          payload: tokens.length,
+          kind: "market",
+          tokens,
+        });
+    });
   }
   /** A headline about one zone's token, or market-wide when `zone` is -1. */
   ingestNews(zone: number) {
     this.core.headlines++;
     const zones = zone >= 0 ? [zone] : this.layout.zones.map((z) => z.index);
-    for (const z of zones) this.send({ zone: z, direction: 1, distance: 0, payload: 1, kind: "news", tokens: null });
+    for (const z of zones)
+      this.send({ zone: z, direction: 1, distance: 0, payload: 1, kind: "news", tokens: null });
   }
   /** A fresh block-height report from the node pool. */
   ingestNetwork(nodesOnline: number) {
     this.core.nodeReports++;
-    for (const zone of this.layout.zones) this.send({ zone: zone.index, direction: 1, distance: 0, payload: nodesOnline, kind: "network", tokens: null });
+    for (const zone of this.layout.zones)
+      this.send({
+        zone: zone.index,
+        direction: 1,
+        distance: 0,
+        payload: nodesOnline,
+        kind: "network",
+        tokens: null,
+      });
   }
   private send(packet: Packet) {
     if (!this.layout.cables[packet.zone]) return;
     this.packets.push(packet);
-    if (packet.direction === 1) { this.core.packetsOut++; this.core.sent += packet.payload; }
+    if (packet.direction === 1) {
+      this.core.packetsOut++;
+      this.core.sent += packet.payload;
+    }
   }
 
   step(deltaSeconds: number, paused = false) {
@@ -184,6 +329,7 @@ export class SwarmSim {
     this.stepPackets(dt);
     this.stepBases(dt);
     for (let s = 0; s < this.count; s++) this.stepSpider(s, dt);
+    this.separate(dt);
     this.stepPeers(dt);
   }
 
@@ -194,13 +340,21 @@ export class SwarmSim {
       packet.distance += PACKET_SPEED * dt;
       if (packet.distance < cable.length) continue;
       this.packets.splice(i, 1);
-      if (packet.direction === -1) { this.core.packetsIn++; this.core.processed += packet.payload; continue; }
+      if (packet.direction === -1) {
+        this.core.packetsIn++;
+        this.core.processed += packet.payload;
+        continue;
+      }
       const base = this.bases[packet.zone]!;
       base.received++;
       base.lastOrderAt = this.time;
       if (!packet.tokens) continue;
       const queue = this.queues[packet.zone]!;
-      for (const token of packet.tokens) if (!this.pending[token]) { this.pending[token] = 1; queue.push(token); }
+      for (const token of packet.tokens)
+        if (!this.pending[token]) {
+          this.pending[token] = 1;
+          queue.push(token);
+        }
       // Longest-unvisited chips first.
       queue.sort((a, b) => this.lastVisit[a]! - this.lastVisit[b]!);
       base.queued = queue.length;
@@ -212,7 +366,14 @@ export class SwarmSim {
       base.uplinkTimer += dt;
       if (base.uplinkTimer < UPLINK_INTERVAL || !base.outbox) return;
       base.uplinkTimer = 0;
-      this.send({ zone, direction: -1, distance: 0, payload: base.outbox, kind: "results", tokens: null });
+      this.send({
+        zone,
+        direction: -1,
+        distance: 0,
+        payload: base.outbox,
+        kind: "results",
+        tokens: null,
+      });
       base.outbox = 0;
     });
   }
@@ -220,8 +381,12 @@ export class SwarmSim {
   private setRoute(s: number, points: readonly Point[]) {
     const offset = s * ROUTE_POINTS * 2;
     const length = Math.min(points.length, ROUTE_POINTS);
-    for (let i = 0; i < length; i++) { this.route[offset + i * 2] = points[i]![0]; this.route[offset + i * 2 + 1] = points[i]![1]; }
-    this.routeLength[s] = length; this.routeIndex[s] = 1;
+    for (let i = 0; i < length; i++) {
+      this.route[offset + i * 2] = points[i]![0];
+      this.route[offset + i * 2 + 1] = points[i]![1];
+    }
+    this.routeLength[s] = length;
+    this.routeIndex[s] = 1;
   }
 
   private setPatrolRoute(s: number, zoneIndex: number) {
@@ -234,7 +399,8 @@ export class SwarmSim {
     ];
     const start = this.patrolIndex[s]! % corners.length;
     const points: Point[] = [[this.x[s]!, this.z[s]!]];
-    for (let offset = 1; offset <= corners.length; offset++) points.push(corners[(start + offset) % corners.length]!);
+    for (let offset = 1; offset <= corners.length; offset++)
+      points.push(corners[(start + offset) % corners.length]!);
     this.setRoute(s, points);
   }
 
@@ -254,8 +420,14 @@ export class SwarmSim {
       if (age > bestAge) continue;
       const zone = this.layout.zones[zi]!;
       const cost = zi === spiderZone ? -1 : Math.abs(zone.base[0] - x) + Math.abs(zone.base[1] - z);
-      if (age < bestAge) { chosen = zi; bestAge = age; bestCost = cost; }
-      else if (cost < bestCost) { chosen = zi; bestCost = cost; }
+      if (age < bestAge) {
+        chosen = zi;
+        bestAge = age;
+        bestCost = cost;
+      } else if (cost < bestCost) {
+        chosen = zi;
+        bestCost = cost;
+      }
     }
     return chosen;
   }
@@ -269,7 +441,10 @@ export class SwarmSim {
     if (token === undefined) return false;
     this.bases[zoneIndex]!.queued = queue.length;
     this.target[s] = token;
-    this.setRoute(s, spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!, spiderZone));
+    this.setRoute(
+      s,
+      spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!, spiderZone),
+    );
     this.state[s] = SpiderState.Outbound;
     return true;
   }
@@ -280,12 +455,24 @@ export class SwarmSim {
     let budget = speed * dt;
     while (budget > 0 && this.routeIndex[s]! < this.routeLength[s]!) {
       const i = this.routeIndex[s]!;
-      const tx = this.route[offset + i * 2]!, tz = this.route[offset + i * 2 + 1]!;
-      const dx = tx - this.x[s]!, dz = tz - this.z[s]!;
+      const tx = this.route[offset + i * 2]!,
+        tz = this.route[offset + i * 2 + 1]!;
+      const dx = tx - this.x[s]!,
+        dz = tz - this.z[s]!;
       const distance = Math.hypot(dx, dz);
       if (distance > 1e-4) this.turn(s, Math.atan2(dx, dz), dt);
-      if (distance <= budget) { this.x[s] = tx; this.z[s] = tz; this.gait[s]! += distance; budget -= distance; this.routeIndex[s] = i + 1; }
-      else { this.x[s]! += (dx / distance) * budget; this.z[s]! += (dz / distance) * budget; this.gait[s]! += budget; budget = 0; }
+      if (distance <= budget) {
+        this.x[s] = tx;
+        this.z[s] = tz;
+        this.gait[s]! += distance;
+        budget -= distance;
+        this.routeIndex[s] = i + 1;
+      } else {
+        this.x[s]! += (dx / distance) * budget;
+        this.z[s]! += (dz / distance) * budget;
+        this.gait[s]! += budget;
+        budget = 0;
+      }
     }
     return this.routeIndex[s]! >= this.routeLength[s]!;
   }
@@ -320,7 +507,10 @@ export class SwarmSim {
         break;
       case SpiderState.Outbound:
         walking = true;
-        if (this.walk(s, dt, this.speed[s]!)) { this.state[s] = SpiderState.Collecting; this.timer[s] = COLLECT_SECONDS; }
+        if (this.walk(s, dt, this.speed[s]!)) {
+          this.state[s] = SpiderState.Collecting;
+          this.timer[s] = COLLECT_SECONDS;
+        }
         break;
       case SpiderState.Collecting: {
         const token = this.target[s]!;
@@ -329,17 +519,27 @@ export class SwarmSim {
         if ((this.timer[s]! -= dt) > 0) break;
         this.carried[s] = this.price[token]!;
         this.carriedChange[s] = this.change[token]!;
-        const back = spiderRoute(this.layout, token, [this.dockX[s]!, this.dockZ[s]!], -this.lateral[s]!, zoneIndex).reverse();
+        const back = spiderRoute(
+          this.layout,
+          token,
+          [this.dockX[s]!, this.dockZ[s]!],
+          -this.lateral[s]!,
+          zoneIndex,
+        ).reverse();
         this.setRoute(s, back);
         // Start from where the spider stands, not from the mirrored port.
-        this.route[s * ROUTE_POINTS * 2] = this.x[s]!; this.route[s * ROUTE_POINTS * 2 + 1] = this.z[s]!;
+        this.route[s * ROUTE_POINTS * 2] = this.x[s]!;
+        this.route[s * ROUTE_POINTS * 2 + 1] = this.z[s]!;
         this.routeIndex[s] = 1;
         this.state[s] = SpiderState.Returning;
         break;
       }
       case SpiderState.Returning:
         walking = true;
-        if (this.walk(s, dt, this.speed[s]!)) { this.state[s] = SpiderState.Unloading; this.timer[s] = UNLOAD_SECONDS; }
+        if (this.walk(s, dt, this.speed[s]!)) {
+          this.state[s] = SpiderState.Unloading;
+          this.timer[s] = UNLOAD_SECONDS;
+        }
         break;
       case SpiderState.Unloading: {
         if ((this.timer[s]! -= dt) > 0) break;
@@ -347,12 +547,22 @@ export class SwarmSim {
         const price = this.carried[s]!;
         if (Number.isFinite(price)) {
           const previous = this.lastSample[token]!;
-          base.readings.unshift({ token, price, change: this.carriedChange[s]!, delta: Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : 0, at: this.time });
+          base.readings.unshift({
+            token,
+            price,
+            change: this.carriedChange[s]!,
+            delta: Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : 0,
+            at: this.time,
+          });
           if (base.readings.length > 6) base.readings.length = 6;
-          this.lastSample[token] = price; this.lastVisit[token] = this.time; this.sampled.push(token);
-          base.delivered++; base.outbox++;
+          this.lastSample[token] = price;
+          this.lastVisit[token] = this.time;
+          this.sampled.push(token);
+          base.delivered++;
+          base.outbox++;
         } else {
-          base.failed++; this.core.failed++;
+          base.failed++;
+          this.core.failed++;
         }
         this.pending[token] = 0;
         // Revisit actual quotes continuously, behind all outstanding first visits.
@@ -363,13 +573,98 @@ export class SwarmSim {
           queue.push(token);
           this.bases[tokenZone]!.queued = queue.length;
         }
-        this.target[s] = -1; this.routeLength[s] = 0; this.routeIndex[s] = 0; this.timer[s] = this.random();
+        this.target[s] = -1;
+        this.routeLength[s] = 0;
+        this.routeIndex[s] = 0;
+        this.timer[s] = this.random();
         this.state[s] = SpiderState.Idle;
         break;
       }
     }
     this.ease(this.moving, s, walking ? 1 : 0, dt);
-    this.ease(this.carry, s, this.state[s] === SpiderState.Returning || this.state[s] === SpiderState.Unloading ? 1 : 0, dt);
+    this.ease(
+      this.carry,
+      s,
+      this.state[s] === SpiderState.Returning || this.state[s] === SpiderState.Unloading ? 1 : 0,
+      dt,
+    );
+  }
+
+  /**
+   * Workers keep personal space: a walker within `SPIDER_SPACING` of another worker steps aside
+   * along the vector between them, never onto a chip and never leaving the board. Parked and
+   * collecting workers hold their ground, so walkers move around them instead of through them.
+   */
+  private separate(dt: number) {
+    const cell = SPIDER_SPACING;
+    for (const key of this.activeSpacingBuckets) this.spacingBuckets.get(key)!.length = 0;
+    this.activeSpacingBuckets.length = 0;
+    for (let s = 0; s < this.count; s++) {
+      const key =
+        Math.floor(this.x[s]! / cell) + Math.floor(this.z[s]! / cell) * this.spacingStride;
+      let bucket = this.spacingBuckets.get(key);
+      if (!bucket) {
+        bucket = [];
+        this.spacingBuckets.set(key, bucket);
+        this.activeSpacingBuckets.push(key);
+      } else if (!bucket.length) this.activeSpacingBuckets.push(key);
+      bucket.push(s);
+    }
+    const limitX = this.layout.width / 2 - 0.5,
+      limitZ = this.layout.depth / 2 - 0.5;
+    for (let s = 0; s < this.count; s++) {
+      if (this.moving[s]! < 0.25) continue;
+      // Only a walker on its route has a lane to stay inside; a standing worker holds its bay.
+      const leg = this.routeIndex[s]!,
+        offset = s * ROUTE_POINTS * 2;
+      if (leg < 1 || leg >= this.routeLength[s]!) continue;
+      const ax = this.route[offset + (leg - 1) * 2]!,
+        az = this.route[offset + (leg - 1) * 2 + 1]!;
+      let dirX = this.route[offset + leg * 2]! - ax,
+        dirZ = this.route[offset + leg * 2 + 1]! - az;
+      const legLength = Math.hypot(dirX, dirZ);
+      if (legLength < 1e-4) continue;
+      dirX /= legLength;
+      dirZ /= legLength;
+      const cellX = Math.floor(this.x[s]! / cell),
+        cellZ = Math.floor(this.z[s]! / cell);
+      let pushX = 0,
+        pushZ = 0;
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = this.spacingBuckets.get(cellX + dx + (cellZ + dz) * this.spacingStride);
+          if (!bucket) continue;
+          for (const other of bucket) {
+            if (other === s) continue;
+            const ox = this.x[s]! - this.x[other]!,
+              oz = this.z[s]! - this.z[other]!;
+            const d2 = ox * ox + oz * oz;
+            if (d2 >= cell * cell || d2 < 1e-9) continue;
+            const d = Math.sqrt(d2);
+            const share = ((cell - d) / d) * (this.moving[other]! < 0.25 ? 1 : 0.5);
+            pushX += ox * share;
+            pushZ += oz * share;
+          }
+        }
+      if (!pushX && !pushZ) continue;
+      const magnitude = Math.hypot(pushX, pushZ);
+      const maxStep = Math.min(SPACING_SPEED * dt, this.speed[s]! * dt * SPACING_SHARE);
+      const scale = magnitude > maxStep ? maxStep / magnitude : 1;
+      let nx = this.x[s]! + pushX * scale,
+        nz = this.z[s]! + pushZ * scale;
+      // Slide the step along the lane: sideways motion stops at the lane edge instead of
+      // accumulating into the chips over many frames.
+      const across = (nx - ax) * -dirZ + (nz - az) * dirX;
+      const clamped = Math.max(-LANE_HALF_WIDTH, Math.min(LANE_HALF_WIDTH, across));
+      if (clamped !== across) {
+        nx += -dirZ * (clamped - across);
+        nz += dirX * (clamped - across);
+      }
+      if (Math.abs(nx) > limitX || Math.abs(nz) > limitZ || onChip(this.layout, nx, nz, 0.06))
+        continue;
+      this.x[s] = nx;
+      this.z[s] = nz;
+    }
   }
 
   /** Local telemetry exchanges: bounded, same-zone, actual samples only. No duplicate deliveries. */
@@ -387,57 +682,121 @@ export class SwarmSim {
       const cellZ = Math.floor(this.z[spider]! / 1.8);
       const key = cellX + cellZ * this.peerBucketStride;
       let bucket = this.peerBuckets.get(key);
-      if (!bucket) { bucket = []; this.peerBuckets.set(key, bucket); this.activePeerBuckets.push(key); }
-      else if (!bucket.length) this.activePeerBuckets.push(key);
+      if (!bucket) {
+        bucket = [];
+        this.peerBuckets.set(key, bucket);
+        this.activePeerBuckets.push(key);
+      } else if (!bucket.length) this.activePeerBuckets.push(key);
       bucket.push(spider);
     }
     for (let from = 0; from < this.count; from++) {
-      if (this.state[from] !== SpiderState.Returning || !Number.isFinite(this.carried[from]!)) continue;
+      if (this.state[from] !== SpiderState.Returning || !Number.isFinite(this.carried[from]!))
+        continue;
       const token = this.target[from]!;
       const cellX = Math.floor(this.x[from]! / 1.8);
       const cellZ = Math.floor(this.z[from]! / 1.8);
       let exchanged = false;
-      for (let dx = -1; dx <= 1 && !exchanged; dx++) for (let dz = -1; dz <= 1 && !exchanged; dz++) {
-        const bucket = this.peerBuckets.get(cellX + dx + (cellZ + dz) * this.peerBucketStride);
-        if (!bucket) continue;
-        for (const to of bucket) {
-          if (from === to || this.zone[from] !== this.zone[to]) continue;
-          if (Math.hypot(this.x[from]! - this.x[to]!, this.z[from]! - this.z[to]!) > 1.8) continue;
-          const known = this.peerReadings[to];
-          if (known?.token === token && known.price === this.carried[from] && this.time - known.at < 10) continue;
-          const reading = { token, price: this.carried[from]!, change: this.carriedChange[from]!, delta: 0, at: this.time };
-          this.peerReadings[to] = reading;
-          if (this.peerLinks.length < this.count) this.peerLinks.push({ from, to, ...reading });
-          this.exchanges++;
-          exchanged = true;
-          break;
+      for (let dx = -1; dx <= 1 && !exchanged; dx++)
+        for (let dz = -1; dz <= 1 && !exchanged; dz++) {
+          const bucket = this.peerBuckets.get(cellX + dx + (cellZ + dz) * this.peerBucketStride);
+          if (!bucket) continue;
+          for (const to of bucket) {
+            if (from === to || this.zone[from] !== this.zone[to]) continue;
+            if (Math.hypot(this.x[from]! - this.x[to]!, this.z[from]! - this.z[to]!) > 1.8)
+              continue;
+            const known = this.peerReadings[to];
+            if (
+              known?.token === token &&
+              known.price === this.carried[from] &&
+              this.time - known.at < 10
+            )
+              continue;
+            const reading = {
+              token,
+              price: this.carried[from]!,
+              change: this.carriedChange[from]!,
+              delta: 0,
+              at: this.time,
+            };
+            this.peerReadings[to] = reading;
+            if (this.peerLinks.length < this.count) this.peerLinks.push({ from, to, ...reading });
+            this.exchanges++;
+            exchanged = true;
+            break;
+          }
         }
-      }
     }
   }
 
   /** World position of a packet on its cable. */
   packetPosition(packet: Packet, out: Point = [0, 0]): Point {
     const cable = this.layout.cables[packet.zone]!;
-    return pointAlong(cable.points, packet.direction === 1 ? packet.distance : cable.length - packet.distance, out);
+    return pointAlong(
+      cable.points,
+      packet.direction === 1 ? packet.distance : cable.length - packet.distance,
+      out,
+    );
   }
   totals() {
-    let queued = 0, delivered = 0, failed = 0, coveredSectors = 0, idle = 0, patrolling = 0, collecting = 0, returning = 0, unloading = 0, outbound = 0;
+    let queued = 0,
+      delivered = 0,
+      failed = 0,
+      coveredSectors = 0,
+      idle = 0,
+      patrolling = 0,
+      collecting = 0,
+      returning = 0,
+      unloading = 0,
+      outbound = 0;
     for (const base of this.bases) {
-      queued += base.queued; delivered += base.delivered; failed += base.failed;
+      queued += base.queued;
+      delivered += base.delivered;
+      failed += base.failed;
       if (base.delivered > 0) coveredSectors++;
     }
     for (let s = 0; s < this.count; s++) {
       switch (this.state[s]) {
-        case SpiderState.Idle: idle++; break;
-        case SpiderState.Patrolling: patrolling++; break;
-        case SpiderState.Outbound: outbound++; break;
-        case SpiderState.Collecting: collecting++; break;
-        case SpiderState.Returning: returning++; break;
-        case SpiderState.Unloading: unloading++; break;
+        case SpiderState.Idle:
+          idle++;
+          break;
+        case SpiderState.Patrolling:
+          patrolling++;
+          break;
+        case SpiderState.Outbound:
+          outbound++;
+          break;
+        case SpiderState.Collecting:
+          collecting++;
+          break;
+        case SpiderState.Returning:
+          returning++;
+          break;
+        case SpiderState.Unloading:
+          unloading++;
+          break;
       }
     }
     const active = outbound + collecting + returning + unloading;
-    return { spiders: this.count, busy: active, active, idle, patrolling, outbound, collecting, returning, unloading, queued, pendingAssignments: queued, delivered, failed, coveredSectors, sectors: this.bases.length, processed: this.core.processed, inFlight: this.packets.length, exchanges: this.exchanges, uptime: this.time };
+    return {
+      spiders: this.count,
+      busy: active,
+      active,
+      idle,
+      patrolling,
+      outbound,
+      collecting,
+      returning,
+      unloading,
+      queued,
+      pendingAssignments: queued,
+      delivered,
+      failed,
+      coveredSectors,
+      sectors: this.bases.length,
+      processed: this.core.processed,
+      inFlight: this.packets.length,
+      exchanges: this.exchanges,
+      uptime: this.time,
+    };
   }
 }
