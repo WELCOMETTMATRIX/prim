@@ -104,7 +104,7 @@ export default function MarketScene(props: MarketSceneProps) {
   return (
     <Canvas
       shadows
-      frameloop={hidden ? "never" : paused ? "demand" : "always"}
+      frameloop={hidden ? "never" : "always"}
       dpr={profile.dpr}
       camera={{ position: [15, 13.5, 30], fov: 48, near: 0.2, far: 620 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
@@ -127,7 +127,7 @@ export default function MarketScene(props: MarketSceneProps) {
       <Board layout={layout} assets={assets} />
       <Chips assets={assets} layout={layout} onSelect={props.onSelect} paused={paused} flashes={flashes} />
       <ChipLabels assets={assets} layout={layout} selectedId={selectedId} />
-      <Swarm sim={sim} layout={layout} assets={latestAssets} paused={paused} flashes={flashes}
+      <Swarm sim={sim} layout={layout} assets={latestAssets} flashes={flashes}
         network={props.network} news={props.news} screening={props.screening} message={props.message} onFocus={props.onCore} />
 
       {selected && (
