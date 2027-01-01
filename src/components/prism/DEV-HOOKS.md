@@ -14,3 +14,6 @@
 - data-swarm-base and data-processed-jobs expose camera and worker state; data-paused exposes pause state.
 
 - Development-only `window.__prismSim(seconds)` fast-forwards up to 600 seconds and returns pipeline totals including peer exchanges.
+- Development-only `window.__prismSpiderScreen(index)` projects one worker to viewport pixels, so a click on it can be audited.
+- `data-selected-spider` on the world element: the inspected worker's index, empty when no dossier is open. Click a spider or press I to cycle dossiers; Escape closes one.
+- The swarm never restarts: its record is saved to `localStorage` under `prism.swarm.checkpoint.v1`, restored on reload, and carried across screened-list rebuilds by token id and sector bay. A hidden tab keeps stepping the pipeline in the background.

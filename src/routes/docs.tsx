@@ -156,19 +156,23 @@ stop(); // stops polling and aborts the request in flight`}</pre>
           The spiders are visual agents that run in each visitor's browser. Fresh quotes arrive at
           the engine core, travel down a cable to a category base as a work order, and a spider then
           walks the lanes between chips to the token, reads its current quote and carries it back.
-          Spiders keep revisiting real quotes between market updates and exchange sampled telemetry
-          with nearby peers in their category. Peer exchanges do not create duplicate deliveries.
-          The core counts a result only when its packet has travelled back up the cable. Counters
-          describe the current browser session only.
+          Spiders keep revisiting real quotes between market updates and share sampled telemetry
+          with nearby peers in their category, hop by hop across the sector, so a quote one spider
+          read reaches its whole crew. That intel never creates a delivery: the core still counts a
+          result only when its own packet has travelled back up the cable. The swarm keeps its
+          record in this browser&apos;s local storage, so a reload or a rebuilt screened list
+          continues the same crew instead of starting over. Nothing is uploaded.
         </p>
         <p>
           Workers move through idle, outbound, collecting, returning and unloading states; workers
           without assignments patrol their category. Every sector is staffed with its own workers
           and when a sector has no work waiting, its workers take the longest-unvisited chip in
           another sector along the avenue lanes, so no sector is starved. A quote that is no longer
-          available fails the job without creating a reading. Pausing stops simulation time, and
-          hiding the tab suspends the scene until it becomes visible again. The world session keeps
-          worker positions through quote refreshes and temporary empty feeds. Every worker owns its
+          available fails the job without creating a reading. Pausing stops simulation time;
+          hiding the tab stops the renderer, while the pipeline keeps running in the background so
+          the swarm keeps collecting. Clicking a spider, or pressing I to cycle them, opens its
+          live dossier without stopping it. The world session keeps worker positions through quote
+          refreshes and temporary empty feeds. Every worker owns its
           own parking bay behind the service lane, so a sector crew never crowds: sector crews match
           the bay count, walkers keep a leg span of clear floor between each other, and the renderer
           batches workers with instanced meshes.

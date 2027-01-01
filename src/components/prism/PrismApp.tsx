@@ -16,10 +16,12 @@ import { loadCatalogFeed } from "@/lib/token-catalog";
 import { CATEGORIES } from "@/lib/trust";
 import { SECTOR_BAYS } from "@/lib/world-layout";
 import { WorldSession } from "@/lib/world-session";
+import { resumeSwarm, saveSwarmCheckpoint } from "@/lib/swarm-checkpoint";
 import type { WorldView } from "./CameraRig";
 import { BrandMark, EngineMenu } from "./EngineMenu";
 import MarketScene from "./MarketScene";
 import { loadSceneFonts } from "./scene-palette";
+import { SpiderDossier } from "./SpiderDossier";
 import { useEngineFeeds } from "./SwarmRuntime";
 
 class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -33,7 +35,10 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
       <div className="engine-overlay" role="alert">
         <BrandMark className="size-12 text-primary" />
         <h2>The 3D engine could not start</h2>
-        <p>3D graphics may be turned off in this browser. Nothing has been saved.</p>
+        <p>
+          3D graphics may be turned off in this browser. The menu still lists every token and
+          sector.
+        </p>
         <Button onClick={() => this.setState({ failed: false })}>Retry</Button>
       </div>
     );
@@ -74,6 +79,7 @@ export default function PrismApp() {
   const [tourPlaying, setTour] = useState(false);
   const [resetKey, setReset] = useState(0);
   const [view, setView] = useState<WorldView>({ kind: "home" });
+  const [spider, setSpider] = useState<number | null>(null);
   const [menu, setMenu] = useState(false);
   const [focusSearch, setFocusSearch] = useState(0);
   const [spiderBudget] = useState(() =>
@@ -85,7 +91,6 @@ export default function PrismApp() {
   const stats = useRef<HTMLOutputElement | null>(null);
   useEffect(() => {
     void loadSceneFonts().then(() => setFonts(true));
-    setPaused(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   }, []);
 
   const world = session.current.update(feedAssets, spiderBudget);
@@ -114,6 +119,57 @@ export default function PrismApp() {
     }
   }, [world, feeds.snapshot]);
 
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  // A reload or a rebuilt board resumes the swarm: records, sectors and quotes carry over.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (!world) return;
+    setSpider(null);
+    if (resumed.current) return;
+    resumed.current = true;
+    resumeSwarm(world);
+  }, [world]);
+
+  // The swarm runs on the wall clock, never on the render loop: slow frames, a hidden tab or a
+  // heavy scene cannot stall it. Its record is saved as it goes, so a reload continues it.
+  useEffect(() => {
+    if (!world) return;
+    const sim = world.sim;
+    const save = () => saveSwarmCheckpoint(world);
+    let last = performance.now();
+    const advance = (cap: number) => {
+      const now = performance.now();
+      const elapsed = Math.min(cap, Math.max(0, (now - last) / 1000));
+      last = now;
+      if (pausedRef.current || elapsed <= 0) return;
+      const deadline = now + 120;
+      for (let remaining = elapsed; remaining > 0;) {
+        const dt = Math.min(0.05, remaining);
+        sim.step(dt);
+        remaining -= dt;
+        if (performance.now() > deadline) break;
+      }
+    };
+    const visibility = () => {
+      if (document.hidden) save();
+      else advance(20);
+    };
+    save();
+    const ticking = window.setInterval(() => advance(document.hidden ? 5 : 2.5), 16);
+    const saving = window.setInterval(save, 8000);
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.clearInterval(ticking);
+      window.clearInterval(saving);
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", visibility);
+      save();
+    };
+  }, [world]);
+
   const message =
     world && !feedAssets.length
       ? "Market data is unavailable; retaining the previous world. Existing quote values may be stale."
@@ -133,6 +189,7 @@ export default function PrismApp() {
 
   const select = useCallback(
     (id: string) => {
+      setSpider(null);
       void navigate({
         search: (prev) => ({ ...prev, token: id, chart: undefined }),
         replace: true,
@@ -146,6 +203,14 @@ export default function PrismApp() {
       replace: true,
     });
   }, [navigate]);
+  /** Opening a dossier never touches the camera, the pause state or the simulation. */
+  const inspectSpider = useCallback(
+    (index: number | null) => {
+      setSpider(index);
+      if (index !== null) close();
+    },
+    [close],
+  );
   const show = useCallback(
     (next: WorldView) => {
       close();
@@ -191,7 +256,12 @@ export default function PrismApp() {
         else setPaused((p) => !p);
       }
       if (e.code === "KeyR") void catalog.refetch();
-      if (e.code === "Escape" || e.code === "KeyH") show({ kind: "home" });
+      if (e.code === "KeyI" && world)
+        setSpider((previous) => (previous === null ? 0 : (previous + 1) % world.sim.count));
+      if (e.code === "Escape" || e.code === "KeyH") {
+        if (e.code === "Escape" && spider !== null) setSpider(null);
+        else show({ kind: "home" });
+      }
       if (e.code === "Digit1") changeMode("orbit");
       if (e.code === "Digit2") changeMode("walk");
       if (e.code === "Digit3") changeMode("tour");
@@ -205,7 +275,19 @@ export default function PrismApp() {
     };
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
-  }, [menu, mode, onCore, show, changeMode, select, catalog.refetch, assets, params.token]);
+  }, [
+    menu,
+    mode,
+    onCore,
+    show,
+    changeMode,
+    select,
+    catalog.refetch,
+    assets,
+    params.token,
+    spider,
+    world,
+  ]);
 
   const totals = world?.sim.totals();
   return (
@@ -215,11 +297,12 @@ export default function PrismApp() {
       data-scene-ready={String(ready)}
       data-asset-count={assets.length}
       data-selected-asset={params.token ?? ""}
+      data-selected-spider={spider ?? ""}
       data-view={view.kind}
       data-spiders={totals?.spiders ?? 0}
       data-paused={String(paused)}
       data-exploration-mode={mode}
-      aria-label="PRISM 3D engine. Drag to look, W A S D to move, M for the menu, F to find a token, Escape for the overview. No login and no saved data."
+      aria-label="PRISM 3D engine. Drag to look, W A S D to move, M for the menu, F to find a token, I to cycle spider dossiers, Escape for the overview. No login; the swarm keeps collecting while the page is open."
     >
       <h1 className="sr-only">PRISM — verified crypto tokens as a live 3D microchip board</h1>
       {world && fonts && (
@@ -230,7 +313,9 @@ export default function PrismApp() {
             sim={world.sim}
             view={view}
             selectedId={params.token ?? null}
+            selectedSpider={spider}
             onSelect={select}
+            onSpider={inspectSpider}
             onClose={close}
             onReady={onReady}
             onCore={onCore}
@@ -282,6 +367,14 @@ export default function PrismApp() {
       />
       {params.stats !== undefined && (
         <output ref={stats} className="engine-stats" aria-label="Engine performance" />
+      )}
+      {world && spider !== null && spider < world.sim.count && (
+        <SpiderDossier
+          sim={world.sim}
+          assets={assets}
+          index={spider}
+          onClose={() => setSpider(null)}
+        />
       )}
     </main>
   );
