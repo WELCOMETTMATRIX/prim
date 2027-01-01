@@ -597,8 +597,7 @@ Additional technologies should be introduced only when they provide a measurable
 - Compatible browser with WebGL support
 - Public RPC endpoints for supported blockchain networks
   
- <iframe src="https://octocounts.com/embed/github/WELCOMETTMATRIX/prim?reportId=fbf66142d07a5244b8ee06c30de210526fc5ba3a1a23982827a74f2a1e535732" width="400" height="160" title="OctoCounts repository line counts" frameborder="0" loading="lazy"></iframe>
-
+ [![OctoCounts](https://api.octocounts.com/badge/WELCOMETTMATRIX/prim/branch/main)](https://octocounts.com/github/WELCOMETTMATRIX/prim/tree/main)
 ### Installation
 
 ```bash
