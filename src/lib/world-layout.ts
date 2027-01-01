@@ -23,26 +23,63 @@ export const BASE_Z = 6.9;
 export const BASE_HALF_DEPTH = 1.3;
 export const APRON_Z = 9.2;
 export const WORLD_MARGIN = 6;
-export const DOCK_Z = 8.7;
+export const DOCK_Z = 9.4;
 /** Service lane between the station bases and the parking bays: traffic crosses sectors along it. */
 export const SERVICE_LANE_Z = 8.45;
-const DOCK_COLUMNS = [-2.1, -1.5, -0.9, -0.3, 0.3, 0.9, 1.5, 2.1];
+/**
+ * Parking bays: six files across the corridor, one spider per bay. Parked spiders lie across
+ * the corridor, so a bay is a little wider than a leg span in both directions and neighbours
+ * always have visible floor between them.
+ */
+const DOCK_COLUMNS = [-1.95, -1.17, -0.39, 0.39, 1.17, 1.95];
+export const DOCK_ROW_PITCH = 0.9;
+export const DOCK_ROWS = 10;
+/** Every worker owns one bay; the bay count is the crew a sector can hold. */
+export const SECTOR_BAYS = DOCK_COLUMNS.length * DOCK_ROWS;
 
-/** Parking bay `slot` of a zone: eight compact files along the corridor, clear of walking traffic. */
+/** Parking bay `slot` of a zone: its own spot behind the service lane, clear of walking traffic. */
 export function dockPoint(zone: Zone, slot: number): Point {
-  return [zone.corridorX + DOCK_COLUMNS[slot % DOCK_COLUMNS.length]!, zone.side * (DOCK_Z + Math.floor(slot / DOCK_COLUMNS.length) * 0.26)];
+  return [
+    zone.corridorX + DOCK_COLUMNS[slot % DOCK_COLUMNS.length]!,
+    zone.side * (DOCK_Z + Math.floor(slot / DOCK_COLUMNS.length) * DOCK_ROW_PITCH),
+  ];
 }
 
 export type Point = [number, number];
-export type Block = { zone: number; start: number; count: number; cx: number; cz: number; x0: number; zStart: number };
+export type Block = {
+  zone: number;
+  start: number;
+  count: number;
+  cx: number;
+  cz: number;
+  x0: number;
+  zStart: number;
+};
 export type Zone = {
-  index: number; category: CategoryId; side: -1 | 1; start: number; count: number;
-  slotX0: number; corridorX: number; x0: number; x1: number; depth: number; base: Point; blocks: number[];
+  index: number;
+  category: CategoryId;
+  side: -1 | 1;
+  start: number;
+  count: number;
+  slotX0: number;
+  corridorX: number;
+  x0: number;
+  x1: number;
+  depth: number;
+  base: Point;
+  blocks: number[];
 };
 export type Cable = { zone: number; points: Point[]; length: number };
 export type WorldLayout = {
-  total: number; positions: Float32Array; zoneOf: Uint8Array;
-  zones: Zone[]; blocks: Block[]; cables: Cable[]; hub: Point; width: number; depth: number;
+  total: number;
+  positions: Float32Array;
+  zoneOf: Uint8Array;
+  zones: Zone[];
+  blocks: Block[];
+  cables: Cable[];
+  hub: Point;
+  width: number;
+  depth: number;
   /** Base-free, core-clear columns where a spider can cross the avenue between the two sides. */
   crossings: number[];
 };
@@ -54,8 +91,10 @@ const zoneWidth = (columns: number) => columns * BLOCK_W + (columns - 1) * BLOCK
 /** Category order first, then the order the caller supplied (rank). */
 export function orderByCategory<T extends { category?: CategoryId }>(assets: readonly T[]): T[] {
   const order = new Map(CATEGORIES.map((c, i) => [c.id, i]));
-  return assets.map((asset, i) => ({ asset, i, o: order.get(asset.category ?? "alt") ?? 7 }))
-    .sort((a, b) => a.o - b.o || a.i - b.i).map((item) => item.asset);
+  return assets
+    .map((asset, i) => ({ asset, i, o: order.get(asset.category ?? "alt") ?? 7 }))
+    .sort((a, b) => a.o - b.o || a.i - b.i)
+    .map((item) => item.asset);
 }
 
 /** `categories` lists each asset's category; equal categories must be contiguous. */
@@ -66,17 +105,24 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
     const last = runs.at(-1);
     if (last && last.category === category) last.count++;
     else {
-      if (runs.some((r) => r.category === category)) throw new Error("Assets must be grouped by category");
+      if (runs.some((r) => r.category === category))
+        throw new Error("Assets must be grouped by category");
       runs.push({ category, start: i, count: 1 });
     }
   });
-  const completeRuns = CATEGORIES.map((category) => runs.find((run) => run.category === category.id) ?? {
-    category: category.id,
-    start: total,
-    count: 0,
-  });
+  const completeRuns = CATEGORIES.map(
+    (category) =>
+      runs.find((run) => run.category === category.id) ?? {
+        category: category.id,
+        start: total,
+        count: 0,
+      },
+  );
   // Balance the two sides of the avenue by width.
-  const rows: { side: -1 | 1; width: number; runs: typeof runs }[] = [{ side: -1, width: 0, runs: [] }, { side: 1, width: 0, runs: [] }];
+  const rows: { side: -1 | 1; width: number; runs: typeof runs }[] = [
+    { side: -1, width: 0, runs: [] },
+    { side: 1, width: 0, runs: [] },
+  ];
   for (const run of completeRuns) {
     const row = rows[0]!.width <= rows[1]!.width ? rows[0]! : rows[1]!;
     const columns = zoneColumns(Math.ceil(run.count / BLOCK_CAPACITY));
@@ -96,9 +142,18 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
       const blockRows = Math.ceil(blockCount / columns);
       const depth = FRONT_MARGIN + blockRows * BLOCK_D + (blockRows - 1) * BLOCK_GAP;
       const zone: Zone = {
-        index: zones.length, category: run.category, side: row.side, start: run.start, count: run.count,
-        slotX0: x, corridorX: x + CORRIDOR / 2, x0: x + CORRIDOR, x1: x + CORRIDOR + zoneWidth(columns), depth,
-        base: [x + CORRIDOR / 2, row.side * BASE_Z], blocks: [],
+        index: zones.length,
+        category: run.category,
+        side: row.side,
+        start: run.start,
+        count: run.count,
+        slotX0: x,
+        corridorX: x + CORRIDOR / 2,
+        x0: x + CORRIDOR,
+        x1: x + CORRIDOR + zoneWidth(columns),
+        depth,
+        base: [x + CORRIDOR / 2, row.side * BASE_Z],
+        blocks: [],
       };
       for (let b = 0; b < blockCount; b++) {
         const x0 = zone.x0 + (b % columns) * (BLOCK_W + BLOCK_GAP);
@@ -106,10 +161,19 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
         const start = run.start + b * BLOCK_CAPACITY;
         const count = Math.min(BLOCK_CAPACITY, run.count - b * BLOCK_CAPACITY);
         zone.blocks.push(blocks.length);
-        blocks.push({ zone: zone.index, start, count, x0, zStart, cx: x0 + BLOCK_W / 2, cz: row.side * (zStart + BLOCK_D / 2) });
+        blocks.push({
+          zone: zone.index,
+          start,
+          count,
+          x0,
+          zStart,
+          cx: x0 + BLOCK_W / 2,
+          cz: row.side * (zStart + BLOCK_D / 2),
+        });
         for (let i = 0; i < count; i++) {
           positions[(start + i) * 2] = x0 + ((i % BLOCK_SIZE) + 0.5) * CELL_X;
-          positions[(start + i) * 2 + 1] = row.side * (zStart + (Math.floor(i / BLOCK_SIZE) + 0.5) * CELL_Z);
+          positions[(start + i) * 2 + 1] =
+            row.side * (zStart + (Math.floor(i / BLOCK_SIZE) + 0.5) * CELL_Z);
           zoneOf[start + i] = zone.index;
         }
       }
@@ -120,7 +184,18 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
   }
   const width = Math.max(40, ...rows.map((r) => r.width)) + WORLD_MARGIN * 2;
   const depth = (AVENUE_HALF + Math.max(BLOCK_D, maxDepth) + WORLD_MARGIN) * 2;
-  return { total, positions, zoneOf, zones, blocks, cables: buildCables(zones), hub: [0, 0], width, depth, crossings: buildCrossings(zones, width) };
+  return {
+    total,
+    positions,
+    zoneOf,
+    zones,
+    blocks,
+    cables: buildCables(zones),
+    hub: [0, 0],
+    width,
+    depth,
+    crossings: buildCrossings(zones, width),
+  };
 }
 
 /** The core pad plus every station base footprint; a crossing column must clear all of them. */
@@ -130,7 +205,13 @@ const CROSSING_MIN_GAP = 1.2;
 
 function buildCrossings(zones: Zone[], width: number): number[] {
   const edge = width / 2 - 1.5;
-  const blocked: [number, number][] = [[-CORE_CLEARANCE, CORE_CLEARANCE], ...zones.map((zone): [number, number] => [zone.corridorX - BASE_CLEARANCE, zone.corridorX + BASE_CLEARANCE])];
+  const blocked: [number, number][] = [
+    [-CORE_CLEARANCE, CORE_CLEARANCE],
+    ...zones.map((zone): [number, number] => [
+      zone.corridorX - BASE_CLEARANCE,
+      zone.corridorX + BASE_CLEARANCE,
+    ]),
+  ];
   blocked.sort((a, b) => a[0] - b[0]);
   const columns: number[] = [];
   let cursor = -edge;
@@ -149,7 +230,10 @@ function nearestCrossing(layout: WorldLayout, fromX: number, toX: number): numbe
   let bestCost = Infinity;
   for (const column of layout.crossings) {
     const cost = Math.abs(column - fromX) + Math.abs(column - toX);
-    if (cost < bestCost) { bestCost = cost; best = column; }
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = column;
+    }
   }
   return best;
 }
@@ -160,29 +244,38 @@ function nearestCrossing(layout: WorldLayout, fromX: number, toX: number): numbe
  */
 function buildCables(zones: Zone[]): Cable[] {
   const cables: Cable[] = [];
-  for (const side of [-1, 1] as const) for (const direction of [-1, 1]) {
-    const group = zones.filter((z) => z.side === side && (direction < 0 ? z.corridorX < 0 : z.corridorX >= 0))
-      .sort((a, b) => Math.abs(b.corridorX) - Math.abs(a.corridorX));
-    group.forEach((zone, order) => {
-      const laneZ = side * (4 + order * 0.36);
-      const portX = direction * (0.5 + (group.length - 1 - order) * 0.55);
-      const points: Point[] = [[portX, side * 3.1], [portX, laneZ], [zone.corridorX, laneZ], [zone.corridorX, side * (BASE_Z - BASE_HALF_DEPTH)]];
-      cables.push({ zone: zone.index, points, length: polylineLength(points) });
-    });
-  }
+  for (const side of [-1, 1] as const)
+    for (const direction of [-1, 1]) {
+      const group = zones
+        .filter((z) => z.side === side && (direction < 0 ? z.corridorX < 0 : z.corridorX >= 0))
+        .sort((a, b) => Math.abs(b.corridorX) - Math.abs(a.corridorX));
+      group.forEach((zone, order) => {
+        const laneZ = side * (4 + order * 0.36);
+        const portX = direction * (0.5 + (group.length - 1 - order) * 0.55);
+        const points: Point[] = [
+          [portX, side * 3.1],
+          [portX, laneZ],
+          [zone.corridorX, laneZ],
+          [zone.corridorX, side * (BASE_Z - BASE_HALF_DEPTH)],
+        ];
+        cables.push({ zone: zone.index, points, length: polylineLength(points) });
+      });
+    }
   return cables.sort((a, b) => a.zone - b.zone);
 }
 
 export function polylineLength(points: readonly Point[]) {
   let length = 0;
-  for (let i = 1; i < points.length; i++) length += Math.hypot(points[i]![0] - points[i - 1]![0], points[i]![1] - points[i - 1]![1]);
+  for (let i = 1; i < points.length; i++)
+    length += Math.hypot(points[i]![0] - points[i - 1]![0], points[i]![1] - points[i - 1]![1]);
   return length;
 }
 /** Point at distance `s` along a polyline, clamped to its ends. */
 export function pointAlong(points: readonly Point[], s: number, out: Point = [0, 0]): Point {
   let remaining = Math.max(0, s);
   for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1]!, b = points[i]!;
+    const a = points[i - 1]!,
+      b = points[i]!;
     const segment = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (remaining <= segment || i === points.length - 1) {
       const t = segment > 0 ? Math.min(1, remaining / segment) : 0;
@@ -214,7 +307,13 @@ export function laneZ(layout: WorldLayout, index: number) {
  * sector, the route first leaves its own corridor along the avenue service lane, crosses
  * the centre only at a base-free column, and then enters the chip's own corridor.
  */
-export function spiderRoute(layout: WorldLayout, index: number, from: Point, lateral: number, fromZoneIndex = layout.zoneOf[index] ?? 0): Point[] {
+export function spiderRoute(
+  layout: WorldLayout,
+  index: number,
+  from: Point,
+  lateral: number,
+  fromZoneIndex = layout.zoneOf[index] ?? 0,
+): Point[] {
   const zone = layout.zones[layout.zoneOf[index] ?? 0]!;
   const origin = layout.zones[fromZoneIndex] ?? zone;
   const [x, z] = chipPosition(layout, index);
@@ -224,13 +323,19 @@ export function spiderRoute(layout: WorldLayout, index: number, from: Point, lat
   const laneOffset = lane - zone.side * shift * 0.07;
   const portX = x + shift * 0.3;
   const port: Point = [portX, lane + zone.side * 0.09];
-  if (origin.index === zone.index) return [from, [corridorX, laneOffset], [portX, laneOffset], port];
+  if (origin.index === zone.index)
+    return [from, [corridorX, laneOffset], [portX, laneOffset], port];
   const points: Point[] = [from, [origin.corridorX + shift * 1.4, origin.side * SERVICE_LANE_Z]];
   if (origin.side !== zone.side) {
     const crossX = nearestCrossing(layout, origin.corridorX, zone.corridorX);
     points.push([crossX, origin.side * SERVICE_LANE_Z], [crossX, zone.side * SERVICE_LANE_Z]);
   }
-  points.push([corridorX, zone.side * SERVICE_LANE_Z], [corridorX, laneOffset], [portX, laneOffset], port);
+  points.push(
+    [corridorX, zone.side * SERVICE_LANE_Z],
+    [corridorX, laneOffset],
+    [portX, laneOffset],
+    port,
+  );
   return points;
 }
 
@@ -241,9 +346,13 @@ export function onChip(layout: WorldLayout, x: number, z: number, pad = 0): bool
     const localX = x - block.x0;
     const localZ = side * z - block.zStart;
     if (localX < 0 || localX >= BLOCK_W || localZ < 0 || localZ >= BLOCK_D) continue;
-    const column = Math.floor(localX / CELL_X), row = Math.floor(localZ / CELL_Z);
+    const column = Math.floor(localX / CELL_X),
+      row = Math.floor(localZ / CELL_Z);
     if (row * BLOCK_SIZE + column >= block.count) return false;
-    return Math.abs(localX - (column + 0.5) * CELL_X) < CHIP_W / 2 + pad && Math.abs(localZ - (row + 0.5) * CELL_Z) < CHIP_D / 2 + pad;
+    return (
+      Math.abs(localX - (column + 0.5) * CELL_X) < CHIP_W / 2 + pad &&
+      Math.abs(localZ - (row + 0.5) * CELL_Z) < CHIP_D / 2 + pad
+    );
   }
   return false;
 }
@@ -251,14 +360,22 @@ export function onChip(layout: WorldLayout, x: number, z: number, pad = 0): bool
 /** Nearest chips to a point, searching blocks outward. Returns asset indices, closest first. */
 export function nearestChips(layout: WorldLayout, x: number, z: number, limit: number): number[] {
   if (limit <= 0) return [];
-  const order = layout.blocks.map((block, i) => ({ i, d: Math.max(0, Math.abs(block.cx - x) - BLOCK_W / 2) ** 2 + Math.max(0, Math.abs(block.cz - z) - BLOCK_D / 2) ** 2 }))
+  const order = layout.blocks
+    .map((block, i) => ({
+      i,
+      d:
+        Math.max(0, Math.abs(block.cx - x) - BLOCK_W / 2) ** 2 +
+        Math.max(0, Math.abs(block.cz - z) - BLOCK_D / 2) ** 2,
+    }))
     .sort((a, b) => a.d - b.d);
   const best: { index: number; d: number }[] = [];
   for (const entry of order) {
     if (best.length === limit && entry.d > best[best.length - 1]!.d) break;
     const block = layout.blocks[entry.i]!;
     for (let index = block.start; index < block.start + block.count; index++) {
-      const d = ((layout.positions[index * 2] ?? 0) - x) ** 2 + ((layout.positions[index * 2 + 1] ?? 0) - z) ** 2;
+      const d =
+        ((layout.positions[index * 2] ?? 0) - x) ** 2 +
+        ((layout.positions[index * 2 + 1] ?? 0) - z) ** 2;
       if (best.length === limit && d >= best[best.length - 1]!.d) continue;
       let slot = best.findIndex((item) => item.d > d);
       if (slot < 0) slot = best.length;
