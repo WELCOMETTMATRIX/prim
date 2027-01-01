@@ -56,18 +56,42 @@ describe("Board plan", () => {
   });
   it("fits a watchlist of thousands of chips, with clear walking routes and parking bays", () => {
     const big = buildWorldLayout([...Array.from({ length: 120 }, () => "defi" as const), ...Array.from({ length: 2300 }, () => "watch" as const)]);
-    const zone = big.zones[1]!;
+    const zone = big.zones.find((entry) => entry.category === "watch")!;
     expect(zone.count).toBe(2300);
     expect(zone.depth).toBeLessThan(110);
     const out: Point = [0, 0];
     let crossings = 0;
     for (let i = 120; i < big.total; i += 37) {
-      const route = spiderRoute(big, i, dockPoint(zone, i % 96), 0.6);
+      const route = spiderRoute(big, i, dockPoint(zone, i % 512), 0.6);
       for (let s = 0; s < 220; s += 0.13) { pointAlong(route, s, out); if (onChip(big, out[0], out[1], 0.04)) crossings++; }
     }
-    for (let slot = 0; slot < 96; slot++) { const [x, z] = dockPoint(zone, slot); if (onChip(big, x, z, 0.2)) crossings++; }
+    for (let slot = 0; slot < 512; slot++) {
+      const [x, z] = dockPoint(zone, slot);
+      if (onChip(big, x, z, 0.2) || Math.abs(z) > big.depth / 2) crossings++;
+    }
     expect(crossings).toBe(0);
-    expect(allocateSpiders(big, 420).every((n) => n >= 4 && n <= 96)).toBe(true);
+    expect(allocateSpiders(big, 420).every((n) => n >= 4 && n <= 512)).toBe(true);
+  });
+  it("allocates exactly 5,000 workers across all 11 sectors", () => {
+    const counts = allocateSpiders(layout, 5000);
+    expect(layout.zones).toHaveLength(11);
+    expect(counts).toHaveLength(11);
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(5000);
+    expect(counts.every((count) => count >= 4 && count <= 512)).toBe(true);
+  });
+  it("steps and moves the full 5,000-worker simulation", () => {
+    const sim = new SwarmSim(layout, allocateSpiders(layout, 5000));
+    sim.step(0.05);
+    const startingX = sim.x[0]!;
+    for (let i = 0; i < 40; i++) sim.step(0.05);
+    expect(sim.count).toBe(5000);
+    expect(sim.totals().patrolling).toBe(5000);
+    expect(sim.x[0]).not.toBe(startingX);
+    expect(sim.time).toBeCloseTo(2.05);
+  });
+  it("rejects a budget that exceeds the configured sector capacity", () => {
+    expect(() => allocateSpiders(layout, 6000)).toThrow(/sector capacity/);
+    expect(() => allocateSpiders(layout, Number.NaN)).toThrow(/non-negative integer/);
   });
   it("finds the nearest chips to any point", () => {
     const [x, z] = chipPosition(layout, 500);
@@ -91,6 +115,64 @@ describe("Swarm pipeline", () => {
     expect(sim.packets.length).toBe(layout.zones.length);
     run(sim, 12);
     expect(sim.totals().busy).toBeGreaterThan(100);
+  });
+  it("moves workers through empty sectors on patrol and honors pause", () => {
+    const patrolLayout = buildWorldLayout(["meme"]);
+    const sim = new SwarmSim(patrolLayout, allocateSpiders(patrolLayout, 44));
+    const startX = sim.x[0]!;
+    sim.step(1, true);
+    expect(sim.time).toBe(0);
+    run(sim, 8);
+    expect(sim.totals().patrolling).toBeGreaterThan(0);
+    expect(sim.x[0]).not.toBe(startX);
+  });
+  it("bounds resumed steps after a long interruption", () => {
+    const interruptionLayout = buildWorldLayout(["layer1"]);
+    const sim = new SwarmSim(interruptionLayout, allocateSpiders(interruptionLayout, 11));
+    sim.step(60, true);
+    expect(sim.time).toBe(0);
+    sim.step(60);
+    expect(sim.time).toBe(0.05);
+    sim.step(0.05);
+    expect(sim.time).toBeCloseTo(0.1);
+  });
+  it("prevents duplicate assignments from repeated work orders", () => {
+    const oneToken = buildWorldLayout(["layer1"]);
+    const sim = new SwarmSim(oneToken, allocateSpiders(oneToken, 44));
+    sim.ingestMarket([2], [0.1]);
+    sim.ingestMarket([2], [0.1]);
+    let maximumAssigned = 0;
+    run(sim, 40, () => {
+      const assigned = [...sim.target].filter((token, spider) => token === 0 && sim.state[spider] !== SpiderState.Idle && sim.state[spider] !== SpiderState.Patrolling).length;
+      maximumAssigned = Math.max(maximumAssigned, assigned);
+    });
+    expect(maximumAssigned).toBe(1);
+  });
+  it("transitions a worker through all work states before returning to patrol", () => {
+    const oneToken = buildWorldLayout(["layer1"]);
+    const sim = new SwarmSim(oneToken, allocateSpiders(oneToken, 44));
+    sim.ingestMarket([2], [0.1]);
+    const states = new Set<number>();
+    run(sim, 40, () => sim.state.forEach((state) => states.add(state)));
+    expect(states).toEqual(new Set([
+      SpiderState.Idle,
+      SpiderState.Outbound,
+      SpiderState.Collecting,
+      SpiderState.Returning,
+      SpiderState.Unloading,
+      SpiderState.Patrolling,
+    ]));
+  });
+  it("does not deliver a result when the quote disappears before collection", () => {
+    const oneToken = buildWorldLayout(["layer1"]);
+    const sim = new SwarmSim(oneToken, allocateSpiders(oneToken, 4));
+    sim.ingestMarket([2], [0.1]);
+    run(sim, 3);
+    sim.ingestMarket([NaN], [NaN]);
+    run(sim, 80);
+    expect(sim.totals().failed).toBeGreaterThan(0);
+    expect(sim.totals().delivered).toBe(0);
+    expect(sim.bases.flatMap((base) => base.readings)).toHaveLength(0);
   });
   it("keeps every walking spider off the chips and inside the board", () => {
     const sim = new SwarmSim(layout, allocateSpiders(layout, 300));
@@ -121,7 +203,8 @@ describe("Swarm pipeline", () => {
   });
   it("shares only real samples between nearby same-zone peers", () => {
     const peerLayout = buildWorldLayout(Array.from({ length: 16 }, () => "meme" as const));
-    const sim = new SwarmSim(peerLayout, [8]);
+    const workers = peerLayout.zones.map((zone) => zone.category === "meme" ? 8 : 0);
+    const sim = new SwarmSim(peerLayout, workers);
     run(sim, 10);
     expect(sim.exchanges).toBe(0);
     sim.ingestMarket(prices, changes);

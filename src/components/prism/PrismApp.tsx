@@ -4,9 +4,8 @@ import { getRouteApi } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import type { ExplorationMode } from "@/lib/market-navigation";
 import type { TouchMotion } from "@/lib/scene-quality";
-import { SwarmSim, allocateSpiders } from "@/lib/swarm-sim";
 import { loadCatalogFeed } from "@/lib/token-catalog";
-import { buildWorldLayout } from "@/lib/world-layout";
+import { WorldSession } from "@/lib/world-session";
 import type { WorldView } from "./CameraRig";
 import { BrandMark, EngineMenu } from "./EngineMenu";
 import MarketScene from "./MarketScene";
@@ -31,12 +30,20 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
 
 const NEWS_KINDS = new Set(["Risk keyword", "Development keyword", "News indexed"]);
 const route = getRouteApi("/");
+const DESKTOP_SPIDER_BUDGET = 5000;
+
+function adaptiveSpiderBudget() {
+  const cores = navigator.hardwareConcurrency || 4;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+  const constrained = window.matchMedia("(any-pointer: coarse)").matches || cores <= 4 || memory <= 4;
+  return constrained ? Math.max(512, Math.min(2048, cores * 256)) : DESKTOP_SPIDER_BUDGET;
+}
 
 export default function PrismApp() {
   const params = route.useSearch();
   const navigate = route.useNavigate();
   const catalog = useQuery({ queryKey: ["prism-token-catalog"], queryFn: ({ signal }) => loadCatalogFeed(signal), staleTime: 25_000, refetchInterval: 30_000, refetchIntervalInBackground: false, retry: 2, retryDelay: (attempt) => Math.min(2000 * 2 ** attempt, 8000) });
-  const assets = useMemo(() => catalog.data?.assets ?? [], [catalog.data]);
+  const feedAssets = useMemo(() => catalog.data?.assets ?? [], [catalog.data]);
   const [ready, setReady] = useState(false);
   const [fonts, setFonts] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -46,25 +53,19 @@ export default function PrismApp() {
   const [view, setView] = useState<WorldView>({ kind: "home" });
   const [menu, setMenu] = useState(false);
   const [focusSearch, setFocusSearch] = useState(0);
-  const [spiderBudget, setBudget] = useState(340);
+  const [spiderBudget] = useState(() => typeof window === "undefined" ? DESKTOP_SPIDER_BUDGET : adaptiveSpiderBudget());
+  const session = useRef(new WorldSession());
   const touchKeys = useRef(new Set<string>());
   const motion = useRef<TouchMotion>({ forward: 0, strafe: 0, lookX: 0, lookY: 0 });
   const stats = useRef<HTMLOutputElement | null>(null);
-  const feeds = useEngineFeeds(assets, params.token);
-
   useEffect(() => {
     void loadSceneFonts().then(() => setFonts(true));
     setPaused(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-    if (window.matchMedia("(any-pointer: coarse)").matches) setBudget(180);
   }, []);
 
-  // The board is rebuilt only when the set of listed tokens changes, not on every quote refresh.
-  const membership = useMemo(() => assets.map((asset) => asset.id).join(","), [assets]);
-  const world = useMemo(() => {
-    if (!assets.length) return null;
-    const layout = buildWorldLayout(assets.map((asset) => asset.category));
-    return { layout, sim: new SwarmSim(layout, allocateSpiders(layout, spiderBudget)), index: new Map(assets.map((asset, i) => [asset.id, i])) };
-  }, [membership, spiderBudget]);
+  const world = session.current.update(feedAssets, spiderBudget);
+  const assets = world?.assets ?? feedAssets;
+  const feeds = useEngineFeeds(assets, params.token);
 
   // Real feeds enter the pipeline at the core and leave it as cable packets.
   useEffect(() => { if (world && assets.length === world.layout.total) world.sim.ingestMarket(assets.map((a) => a.price), assets.map((a) => a.change)); }, [world, assets]);
@@ -80,7 +81,13 @@ export default function PrismApp() {
     }
   }, [world, feeds.snapshot]);
 
-  const message = catalog.isError && !assets.length ? "Market sources are temporarily unavailable. Retrying automatically…" : catalog.isError ? "Quotes are not refreshing; showing the last screened list. Retrying automatically…" : catalog.data?.warning ?? "";
+  const message = world && !feedAssets.length
+    ? "Market data is unavailable; retaining the previous world. Existing quote values may be stale."
+    : catalog.isError && !assets.length
+      ? "Market sources are temporarily unavailable. Retrying automatically…"
+      : catalog.isError
+        ? "Quotes are not refreshing; showing the last screened list. Retrying automatically…"
+        : catalog.data?.warning ?? "";
   const network = useRef(feeds.network); network.current = feeds.network;
   const news = useRef(feeds.news); news.current = feeds.news;
   const screening = useRef(catalog.data?.screening ?? null); screening.current = catalog.data?.screening ?? null;
@@ -138,7 +145,8 @@ export default function PrismApp() {
           {message && <Button onClick={() => void catalog.refetch()}>Try again</Button>}
         </div>
       )}
-      <EngineMenu open={menu} onOpenChange={setMenu} focusSearch={focusSearch} assets={assets} layout={world?.layout ?? null}
+      <EngineMenu open={menu} onOpenChange={setMenu} focusSearch={focusSearch} assets={assets} layout={world?.layout ?? null} sim={world?.sim ?? null}
+        spiderCounts={world?.allocation ?? []}
         screening={catalog.data?.screening ?? null} network={feeds.network} message={message} mode={mode} paused={paused}
         onSelect={select} onZone={(index) => show({ kind: "zone", index })} onCore={onCore} onHome={() => show({ kind: "home" })}
         onMode={changeMode} onPause={() => setPaused((p) => !p)} />

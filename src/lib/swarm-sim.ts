@@ -14,12 +14,12 @@ export const UNLOAD_SECONDS = 0.5;
 export const UPLINK_INTERVAL = 1.5;
 export const TURN_RATE = 9;
 
-export const enum SpiderState { Idle = 0, Outbound = 1, Collecting = 2, Returning = 3, Unloading = 4 }
+export const enum SpiderState { Idle = 0, Outbound = 1, Collecting = 2, Returning = 3, Unloading = 4, Patrolling = 5 }
 export type PacketKind = "market" | "news" | "network" | "results";
 export type Packet = { zone: number; direction: 1 | -1; distance: number; payload: number; kind: PacketKind; tokens: number[] | null };
 export type Reading = { token: number; price: number; change: number; delta: number; at: number };
-export type BaseState = { queued: number; delivered: number; outbox: number; received: number; readings: Reading[]; uplinkTimer: number; lastOrderAt: number };
-export type CoreState = { sent: number; processed: number; packetsOut: number; packetsIn: number; headlines: number; nodeReports: number };
+export type BaseState = { queued: number; delivered: number; failed: number; outbox: number; received: number; readings: Reading[]; uplinkTimer: number; lastOrderAt: number };
+export type CoreState = { sent: number; processed: number; failed: number; packetsOut: number; packetsIn: number; headlines: number; nodeReports: number };
 
 const ROUTE_POINTS = 5;
 function mulberry(seed: number) {
@@ -33,12 +33,14 @@ function mulberry(seed: number) {
   };
 }
 
-/** Spiders per zone: more for larger zones (by square root, so small zones are still well staffed), within `minimum`..`maximum`. */
-export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 4, maximum = 96): number[] {
-  const limit = Math.max(0, Math.floor(Number.isFinite(budget) ? budget : 0));
+/** Spiders per zone: more for larger zones (by square root), within `minimum`..`maximum`. */
+export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 4, maximum = 512): number[] {
+  if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError("Spider budget must be a non-negative integer");
+  const limit = budget;
   const cap = Math.max(0, Math.floor(maximum));
   const floor = Math.max(0, Math.min(cap, Math.floor(minimum)));
-  const weights = layout.zones.map((zone) => Math.sqrt(zone.count));
+  const weights = layout.zones.map((zone) => Math.sqrt(Math.max(1, zone.count)));
+  if (limit > weights.length * cap) throw new RangeError(`Spider budget ${limit} exceeds the ${weights.length * cap} worker sector capacity`);
   const out = weights.map(() => 0);
   let remaining = Math.min(limit, weights.length * cap);
   // The total budget outranks the preferred minimum when there are too many zones.
@@ -67,6 +69,7 @@ export class SwarmSim {
   readonly state: Uint8Array; readonly zone: Uint8Array; readonly target: Int32Array;
   private readonly speed: Float32Array; private readonly lateral: Float32Array; private readonly timer: Float32Array;
   private readonly route: Float32Array; private readonly routeLength: Uint8Array; private readonly routeIndex: Uint8Array;
+  private readonly patrolIndex: Uint8Array;
   private readonly carried: Float64Array;
   private readonly carriedChange: Float32Array;
   readonly peerLinks: { from: number; to: number; token: number; price: number; change: number; at: number }[] = [];
@@ -76,7 +79,7 @@ export class SwarmSim {
   /** Each spider's own parking bay beside its base. */
   private readonly dockX: Float32Array; private readonly dockZ: Float32Array;
   readonly bases: BaseState[];
-  readonly core: CoreState = { sent: 0, processed: 0, packetsOut: 0, packetsIn: 0, headlines: 0, nodeReports: 0 };
+  readonly core: CoreState = { sent: 0, processed: 0, failed: 0, packetsOut: 0, packetsIn: 0, headlines: 0, nodeReports: 0 };
   readonly packets: Packet[] = [];
   /** Chips sampled since the renderer last drained this list. */
   readonly sampled: number[] = [];
@@ -85,6 +88,9 @@ export class SwarmSim {
   private readonly pending: Uint8Array; private readonly lastVisit: Float32Array;
   private readonly queues: number[][];
   private readonly random: () => number;
+  private readonly peerBuckets = new Map<number, number[]>();
+  private readonly activePeerBuckets: number[] = [];
+  private readonly peerBucketStride: number;
 
   constructor(layout: WorldLayout, perZone: readonly number[], seed = 7) {
     this.layout = layout;
@@ -96,6 +102,7 @@ export class SwarmSim {
     this.state = new Uint8Array(n); this.zone = new Uint8Array(n); this.target = new Int32Array(n).fill(-1);
     this.speed = new Float32Array(n); this.lateral = new Float32Array(n); this.timer = new Float32Array(n);
     this.route = new Float32Array(n * ROUTE_POINTS * 2); this.routeLength = new Uint8Array(n); this.routeIndex = new Uint8Array(n);
+    this.patrolIndex = new Uint8Array(n);
     this.carried = new Float64Array(n);
     this.carriedChange = new Float32Array(n);
     this.peerReadings = Array.from({ length: n });
@@ -104,7 +111,8 @@ export class SwarmSim {
     this.lastSample = new Float64Array(layout.total).fill(NaN);
     this.pending = new Uint8Array(layout.total); this.lastVisit = new Float32Array(layout.total).fill(-1);
     this.queues = layout.zones.map(() => []);
-    this.bases = layout.zones.map(() => ({ queued: 0, delivered: 0, outbox: 0, received: 0, readings: [], uplinkTimer: 0, lastOrderAt: -1 }));
+    this.peerBucketStride = Math.ceil(layout.width / 1.8) + 4;
+    this.bases = layout.zones.map(() => ({ queued: 0, delivered: 0, failed: 0, outbox: 0, received: 0, readings: [], uplinkTimer: 0, lastOrderAt: -1 }));
     let s = 0;
     layout.zones.forEach((zone, zi) => {
       for (let k = 0; k < (perZone[zi] ?? 0); k++, s++) {
@@ -152,7 +160,8 @@ export class SwarmSim {
     if (packet.direction === 1) { this.core.packetsOut++; this.core.sent += packet.payload; }
   }
 
-  step(deltaSeconds: number) {
+  step(deltaSeconds: number, paused = false) {
+    if (paused) return;
     const dt = Math.max(0, Math.min(deltaSeconds, 0.05));
     if (!dt) return;
     this.time += dt;
@@ -199,6 +208,31 @@ export class SwarmSim {
     this.routeLength[s] = length; this.routeIndex[s] = 1;
   }
 
+  private setPatrolRoute(s: number, zoneIndex: number) {
+    const zone = this.layout.zones[zoneIndex]!;
+    const corners: Point[] = [
+      [zone.corridorX - 1.7, zone.side * 11],
+      [zone.corridorX + 1.7, zone.side * 11],
+      [zone.corridorX + 1.7, zone.side * 21],
+      [zone.corridorX - 1.7, zone.side * 21],
+    ];
+    const start = this.patrolIndex[s]! % corners.length;
+    const points: Point[] = [[this.x[s]!, this.z[s]!]];
+    for (let offset = 1; offset <= corners.length; offset++) points.push(corners[(start + offset) % corners.length]!);
+    this.setRoute(s, points);
+  }
+
+  private dispatch(s: number, zoneIndex: number) {
+    const queue = this.queues[zoneIndex]!;
+    const token = queue.shift();
+    if (token === undefined) return false;
+    this.bases[zoneIndex]!.queued = queue.length;
+    this.target[s] = token;
+    this.setRoute(s, spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!));
+    this.state[s] = SpiderState.Outbound;
+    return true;
+  }
+
   /** Walk along the current route. Returns true on arrival. */
   private walk(s: number, dt: number, speed: number): boolean {
     const offset = s * ROUTE_POINTS * 2;
@@ -230,19 +264,20 @@ export class SwarmSim {
     let walking = false;
     switch (this.state[s]) {
       case SpiderState.Idle: {
-        const queue = this.queues[zoneIndex]!;
-        const token = queue.shift();
-        if (token !== undefined) {
-          base.queued = queue.length;
-          this.target[s] = token;
-          this.setRoute(s, spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!));
-          this.state[s] = SpiderState.Outbound;
-          break;
+        if (!this.dispatch(s, zoneIndex)) {
+          this.state[s] = SpiderState.Patrolling;
+          this.setPatrolRoute(s, zoneIndex);
         }
-        // No orders: stand in the parking bay.
-        this.turn(s, this.dockHeading(s), dt);
         break;
       }
+      case SpiderState.Patrolling:
+        if (this.dispatch(s, zoneIndex)) break;
+        walking = true;
+        if (this.walk(s, dt, this.speed[s]!)) {
+          this.patrolIndex[s] = (this.patrolIndex[s]! + 1) % 4;
+          this.setPatrolRoute(s, zoneIndex);
+        }
+        break;
       case SpiderState.Outbound:
         walking = true;
         if (this.walk(s, dt, this.speed[s]!)) { this.state[s] = SpiderState.Collecting; this.timer[s] = COLLECT_SECONDS; }
@@ -253,7 +288,6 @@ export class SwarmSim {
         const token = this.target[s]!;
         this.carried[s] = this.price[token]!;
         this.carriedChange[s] = this.change[token]!;
-        this.sampled.push(token);
         const back = spiderRoute(this.layout, token, [this.dockX[s]!, this.dockZ[s]!], -this.lateral[s]!).reverse();
         this.setRoute(s, back);
         // Start from where the spider stands, not from the mirrored port.
@@ -270,17 +304,22 @@ export class SwarmSim {
         if ((this.timer[s]! -= dt) > 0) break;
         const token = this.target[s]!;
         const price = this.carried[s]!;
-        const previous = this.lastSample[token]!;
-        base.readings.unshift({ token, price, change: this.carriedChange[s]!, delta: Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : 0, at: this.time });
-        if (base.readings.length > 6) base.readings.length = 6;
-        this.lastSample[token] = price; this.lastVisit[token] = this.time; this.pending[token] = 0;
+        if (Number.isFinite(price)) {
+          const previous = this.lastSample[token]!;
+          base.readings.unshift({ token, price, change: this.carriedChange[s]!, delta: Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : 0, at: this.time });
+          if (base.readings.length > 6) base.readings.length = 6;
+          this.lastSample[token] = price; this.lastVisit[token] = this.time; this.sampled.push(token);
+          base.delivered++; base.outbox++;
+        } else {
+          base.failed++; this.core.failed++;
+        }
+        this.pending[token] = 0;
         // Revisit actual quotes continuously, behind all outstanding first visits.
         if (Number.isFinite(this.price[token]!)) {
           this.pending[token] = 1;
           this.queues[zoneIndex]!.push(token);
           base.queued = this.queues[zoneIndex]!.length;
         }
-        base.delivered++; base.outbox++;
         this.target[s] = -1; this.routeLength[s] = 0; this.routeIndex[s] = 0; this.timer[s] = this.random();
         this.state[s] = SpiderState.Idle;
         break;
@@ -298,19 +337,38 @@ export class SwarmSim {
     this.peerTimer += dt;
     if (this.peerTimer < 0.25) return;
     this.peerTimer = 0;
+    for (const key of this.activePeerBuckets) this.peerBuckets.get(key)!.length = 0;
+    this.activePeerBuckets.length = 0;
+    for (let spider = 0; spider < this.count; spider++) {
+      const cellX = Math.floor(this.x[spider]! / 1.8);
+      const cellZ = Math.floor(this.z[spider]! / 1.8);
+      const key = cellX + cellZ * this.peerBucketStride;
+      let bucket = this.peerBuckets.get(key);
+      if (!bucket) { bucket = []; this.peerBuckets.set(key, bucket); this.activePeerBuckets.push(key); }
+      else if (!bucket.length) this.activePeerBuckets.push(key);
+      bucket.push(spider);
+    }
     for (let from = 0; from < this.count; from++) {
       if (this.state[from] !== SpiderState.Returning || !Number.isFinite(this.carried[from]!)) continue;
       const token = this.target[from]!;
-      for (let to = 0; to < this.count; to++) {
-        if (from === to || this.zone[from] !== this.zone[to]) continue;
-        if (Math.hypot(this.x[from]! - this.x[to]!, this.z[from]! - this.z[to]!) > 1.8) continue;
-        const known = this.peerReadings[to];
-        if (known?.token === token && known.price === this.carried[from] && this.time - known.at < 10) continue;
-        const reading = { token, price: this.carried[from]!, change: this.carriedChange[from]!, delta: 0, at: this.time };
-        this.peerReadings[to] = reading;
-        if (this.peerLinks.length < this.count) this.peerLinks.push({ from, to, ...reading });
-        this.exchanges++;
-        break;
+      const cellX = Math.floor(this.x[from]! / 1.8);
+      const cellZ = Math.floor(this.z[from]! / 1.8);
+      let exchanged = false;
+      for (let dx = -1; dx <= 1 && !exchanged; dx++) for (let dz = -1; dz <= 1 && !exchanged; dz++) {
+        const bucket = this.peerBuckets.get(cellX + dx + (cellZ + dz) * this.peerBucketStride);
+        if (!bucket) continue;
+        for (const to of bucket) {
+          if (from === to || this.zone[from] !== this.zone[to]) continue;
+          if (Math.hypot(this.x[from]! - this.x[to]!, this.z[from]! - this.z[to]!) > 1.8) continue;
+          const known = this.peerReadings[to];
+          if (known?.token === token && known.price === this.carried[from] && this.time - known.at < 10) continue;
+          const reading = { token, price: this.carried[from]!, change: this.carriedChange[from]!, delta: 0, at: this.time };
+          this.peerReadings[to] = reading;
+          if (this.peerLinks.length < this.count) this.peerLinks.push({ from, to, ...reading });
+          this.exchanges++;
+          exchanged = true;
+          break;
+        }
       }
     }
   }
@@ -321,9 +379,22 @@ export class SwarmSim {
     return pointAlong(cable.points, packet.direction === 1 ? packet.distance : cable.length - packet.distance, out);
   }
   totals() {
-    let queued = 0, delivered = 0, busy = 0;
-    for (const base of this.bases) { queued += base.queued; delivered += base.delivered; }
-    for (let s = 0; s < this.count; s++) if (this.state[s] !== SpiderState.Idle) busy++;
-    return { spiders: this.count, busy, queued, delivered, processed: this.core.processed, inFlight: this.packets.length, exchanges: this.exchanges };
+    let queued = 0, delivered = 0, failed = 0, coveredSectors = 0, idle = 0, patrolling = 0, collecting = 0, returning = 0, unloading = 0, outbound = 0;
+    for (const base of this.bases) {
+      queued += base.queued; delivered += base.delivered; failed += base.failed;
+      if (base.delivered > 0) coveredSectors++;
+    }
+    for (let s = 0; s < this.count; s++) {
+      switch (this.state[s]) {
+        case SpiderState.Idle: idle++; break;
+        case SpiderState.Patrolling: patrolling++; break;
+        case SpiderState.Outbound: outbound++; break;
+        case SpiderState.Collecting: collecting++; break;
+        case SpiderState.Returning: returning++; break;
+        case SpiderState.Unloading: unloading++; break;
+      }
+    }
+    const active = outbound + collecting + returning + unloading;
+    return { spiders: this.count, busy: active, active, idle, patrolling, outbound, collecting, returning, unloading, queued, pendingAssignments: queued, delivered, failed, coveredSectors, sectors: this.bases.length, processed: this.core.processed, inFlight: this.packets.length, exchanges: this.exchanges, uptime: this.time };
   }
 }

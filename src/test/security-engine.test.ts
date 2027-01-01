@@ -23,7 +23,7 @@ describe("Evidence-based security", () => {
   it("discovers transfer contracts by chain address without market data", () => { const into = new Map(); readReceipts([{ logs: [{ address, topics: [TOPIC_TRANSFER, `0x${"0".repeat(64)}`, `0x${"1".repeat(64)}`] }] }], 100, into); expect(into.get(address)).toMatchObject({ standard: "erc20", minted: true, block: 100 }); });
 });
 describe("Bounded spider allocation", () => {
-  it.each([0, 1, 7, 20, 340])("never exceeds budget %i, including underfunded minimums", budget => { const layout = buildWorldLayout(["layer1", "meme", "stable", "watch"]); const counts = allocateSpiders(layout, budget); expect(counts.reduce((a,b) => a+b,0)).toBeLessThanOrEqual(budget); expect(counts.every(n => Number.isInteger(n) && n >= 0 && n <= 96)).toBe(true); });
+  it.each([0, 1, 7, 20, 340])("never exceeds budget %i, including underfunded minimums", budget => { const layout = buildWorldLayout(["layer1", "meme", "stable", "watch"]); const counts = allocateSpiders(layout, budget); expect(counts.reduce((a,b) => a+b,0)).toBeLessThanOrEqual(budget); expect(counts.every(n => Number.isInteger(n) && n >= 0 && n <= 512)).toBe(true); });
   it.each([180, 340])(
     "staffs every active sector within the production budget %i",
     (budget) => {
@@ -41,11 +41,17 @@ describe("Bounded spider allocation", () => {
         "watch",
       ]);
       const counts = allocateSpiders(layout, budget);
-      expect(counts).toHaveLength(layout.zones.length);
+      expect(counts).toHaveLength(11);
       expect(counts.every((count) => count > 0)).toBe(true);
       expect(counts.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(
         budget,
       );
     },
   );
+  it("allocates the full 5,000-worker budget without exceeding 512 per sector", () => {
+    const layout = buildWorldLayout(["layer1", "infra", "defi", "ai", "gaming", "rwa", "exchange", "alt", "meme", "stable", "watch"]);
+    const counts = allocateSpiders(layout, 5000);
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(5000);
+    expect(counts.every((count) => count >= 4 && count <= 512)).toBe(true);
+  });
 });

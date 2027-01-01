@@ -9,6 +9,7 @@ import { searchTokens } from "@/lib/market-atlas";
 import { formatPrice } from "@/lib/market-model";
 import type { ExplorationMode } from "@/lib/market-navigation";
 import type { CatalogAsset, Screening } from "@/lib/token-catalog";
+import type { SwarmSim } from "@/lib/swarm-sim";
 import { categoryInfo } from "@/lib/trust";
 import type { WorldLayout } from "@/lib/world-layout";
 import { reasonLabel, type NetworkFeed } from "./screens";
@@ -26,6 +27,8 @@ export function BrandMark({ className }: { className?: string }) {
 type Props = {
   open: boolean; onOpenChange: (open: boolean) => void; focusSearch: number;
   assets: CatalogAsset[]; layout: WorldLayout | null; screening: Screening | null; network: NetworkFeed | undefined; message: string;
+  spiderCounts: number[];
+  sim: SwarmSim | null;
   mode: ExplorationMode; paused: boolean;
   onSelect: (id: string) => void; onZone: (index: number) => void; onCore: () => void; onHome: () => void;
   onMode: (mode: ExplorationMode) => void; onPause: () => void;
@@ -34,14 +37,23 @@ type Props = {
 /** The only control on screen: one button that opens search, categories, views and engine status. */
 export function EngineMenu(props: Props) {
   const { assets, layout, screening, network } = props;
+  const sim = props.sim;
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const [telemetry, setTelemetry] = useState<ReturnType<SwarmSim["totals"]> | null>(null);
   useEffect(() => { if (props.open && props.focusSearch) requestAnimationFrame(() => input.current?.focus()); }, [props.open, props.focusSearch]);
+  useEffect(() => {
+    if (!props.open || !sim) return;
+    const update = () => setTelemetry(sim.totals());
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [props.open, sim]);
   const results = useMemo(() => (query.trim() ? searchTokens(assets, query, 7) : []), [assets, query]);
   const zones = useMemo(() => (layout?.zones ?? []).map((zone) => {
     const tokens = assets.slice(zone.start, zone.start + zone.count);
-    return { zone, info: categoryInfo(zone.category), trust: tokens.length ? Math.round(tokens.reduce((sum, t) => sum + t.trust.score, 0) / tokens.length) : 0 };
-  }), [layout, assets]);
+    return { zone, info: categoryInfo(zone.category), trust: tokens.length ? Math.round(tokens.reduce((sum, t) => sum + t.trust.score, 0) / tokens.length) : 0, spiders: props.spiderCounts[zone.index] ?? 0 };
+  }), [layout, assets, props.spiderCounts]);
   const act = (run: () => void) => () => { run(); setQuery(""); props.onOpenChange(false); };
   const excluded = Object.entries(screening?.excluded ?? {}).sort((a, b) => b[1] - a[1]);
 
@@ -63,9 +75,16 @@ export function EngineMenu(props: Props) {
           </div>
           <p className="mt-3 text-sm text-muted-foreground">
             {assets.length ? `${assets.length.toLocaleString("en-US")} tokens on record · ${(screening?.verified ?? assets.length).toLocaleString("en-US")} verified` : "Loading the token database"}
+            {props.spiderCounts.length ? ` · ${props.spiderCounts.reduce((sum, count) => sum + count, 0).toLocaleString("en-US")} spiders` : ""}
             {network ? ` · ${network.online}/${network.total} blockchain nodes online` : ""}
           </p>
           {props.message && <p role="status" className="mt-2 text-sm text-destructive">{props.message}</p>}
+          {telemetry && (
+            <p className="mt-2 font-mono text-xs leading-relaxed text-muted-foreground" aria-label="Live swarm telemetry">
+              {telemetry.active} active · {telemetry.idle} idle · {telemetry.patrolling} patrolling · {telemetry.outbound} outbound · {telemetry.collecting} collecting · {telemetry.returning} returning · {telemetry.unloading} unloading<br />
+              {telemetry.delivered} delivered · {telemetry.failed} failed · {telemetry.pendingAssignments} pending · {telemetry.coveredSectors}/{telemetry.sectors} sectors covered · {Math.floor(telemetry.uptime)}s uptime
+            </p>
+          )}
         </SheetHeader>
 
         <section className="border-b border-border p-6" aria-label="Find a token">
@@ -99,12 +118,12 @@ export function EngineMenu(props: Props) {
         <section className="border-b border-border p-6" aria-label="Categories">
           <h3 className="mb-3 font-mono text-xs uppercase tracking-widest text-muted-foreground">Categories</h3>
           <ul className="space-y-1">
-            {zones.map(({ zone, info, trust }) => (
+            {zones.map(({ zone, info, trust, spiders }) => (
               <li key={zone.category}>
                 <button type="button" onClick={act(() => props.onZone(zone.index))} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md px-3 py-2 text-left hover:bg-secondary">
                   <span className="min-w-0">
                     <span className="block truncate font-medium">{info.label}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{zone.count.toLocaleString("en-US")} tokens · {info.group === "Watch" ? "failed a trust check" : `average trust ${trust}`}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{zone.count.toLocaleString("en-US")} tokens · {spiders.toLocaleString("en-US")} spiders · {info.group === "Watch" ? "failed a trust check" : `average trust ${trust}`}</span>
                   </span>
                   <Badge variant={info.group === "Watch" ? "destructive" : info.group === "Alt" ? "secondary" : "outline"} className="shrink-0">{info.group === "Watch" ? "Unverified" : info.group}</Badge>
                 </button>
