@@ -29,11 +29,13 @@ export const SERVICE_LANE_Z = 8.45;
 /**
  * Parking bays: six files across the corridor, one spider per bay. Parked spiders lie across
  * the corridor, so a bay is a little wider than a leg span in both directions and neighbours
- * always have visible floor between them.
+ * always have visible floor between them. The rows run back behind the service lane along
+ * the whole sector, so a full crew can park without crowding the base.
  */
 const DOCK_COLUMNS = [-1.95, -1.17, -0.39, 0.39, 1.17, 1.95];
 export const DOCK_ROW_PITCH = 0.9;
-export const DOCK_ROWS = 10;
+export const DOCK_ROWS = 24;
+const DOCK_REACH = DOCK_Z + (DOCK_ROWS - 1) * DOCK_ROW_PITCH;
 /** Every worker owns one bay; the bay count is the crew a sector can hold. */
 export const SECTOR_BAYS = DOCK_COLUMNS.length * DOCK_ROWS;
 
@@ -183,7 +185,9 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
     }
   }
   const width = Math.max(40, ...rows.map((r) => r.width)) + WORLD_MARGIN * 2;
-  const depth = (AVENUE_HALF + Math.max(BLOCK_D, maxDepth) + WORLD_MARGIN) * 2;
+  // The floor always reaches behind the last parking row, even for a small board.
+  const depth =
+    (AVENUE_HALF + Math.max(BLOCK_D, maxDepth, DOCK_REACH - AVENUE_HALF + 1) + WORLD_MARGIN) * 2;
   return {
     total,
     positions,
@@ -337,6 +341,27 @@ export function spiderRoute(
     port,
   );
   return points;
+}
+
+/**
+ * One lap of a sector's ring road: corridor edge, front lane, outer side lane, back lane
+ * behind the last row of chips and up the corridor edge again. `lane` (0..2) shifts the lap
+ * onto parallel tracks, so patrolling workers cover the whole sector down to its back rows
+ * instead of walking a single file. Every leg stays on clear floor.
+ */
+export function sectorPatrol(zone: Zone, lane = 0): Point[] {
+  const reach = Math.max(zone.depth, FRONT_MARGIN + BLOCK_D);
+  const track = Math.max(0, Math.min(2, Math.floor(lane))) * 0.55;
+  const front = zone.side * (AVENUE_HALF + FRONT_MARGIN / 2);
+  const back = zone.side * (AVENUE_HALF + reach + 0.6 + track);
+  const corridorEdge = zone.x0 - 0.2;
+  const outer = zone.x1 + 0.9 + track;
+  return [
+    [corridorEdge, front],
+    [outer, front],
+    [outer, back],
+    [corridorEdge, back],
+  ];
 }
 
 /** True when a point lies on a chip package (with `pad` extra clearance). */

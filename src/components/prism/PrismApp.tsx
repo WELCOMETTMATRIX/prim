@@ -47,7 +47,10 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
 
 const NEWS_KINDS = new Set(["Risk keyword", "Development keyword", "News indexed"]);
 const route = getRouteApi("/");
-/** One worker per parking bay in every sector: a bigger budget could not be parked without crowding. */
+/**
+ * A full crew for every sector, one worker per parking bay. Each sector's crew works its own
+ * chips and walks its own ring road, so the back rows of every sector are staffed too.
+ */
 const DESKTOP_SPIDER_BUDGET = SECTOR_BAYS * CATEGORIES.length;
 
 function adaptiveSpiderBudget() {
