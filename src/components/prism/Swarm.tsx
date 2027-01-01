@@ -337,14 +337,15 @@ function Core({ sim, network, news, screening, message, onFocus }: {
 }
 
 /** Advances the pipeline once per frame and draws everything that belongs to it. */
-export function Swarm({ sim, layout, assets, flashes, network, news, screening, message, onFocus }: {
+export function Swarm({ sim, layout, assets, flashes, paused, network, news, screening, message, onFocus }: {
   sim: SwarmSim; layout: WorldLayout; assets: RefObject<MarketAsset[]>; flashes: { current: number[] };
+  paused: boolean;
   network: RefObject<NetworkFeed | undefined>; news: RefObject<NewsFeed | undefined>; screening: RefObject<Screening | null>;
   message: RefObject<string>; onFocus: () => void;
 }) {
   // Priority -1: the simulation moves before any component reads it this frame.
   useFrame((_, delta) => {
-    sim.step(delta);
+    if (!document.hidden) sim.step(delta, paused);
     if (sim.sampled.length) { flashes.current.push(...sim.sampled); sim.sampled.length = 0; }
   }, -1);
   useEffect(() => {

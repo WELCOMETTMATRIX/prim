@@ -127,7 +127,7 @@ export default function MarketScene(props: MarketSceneProps) {
       <Board layout={layout} assets={assets} />
       <Chips assets={assets} layout={layout} onSelect={props.onSelect} paused={paused} flashes={flashes} />
       <ChipLabels assets={assets} layout={layout} selectedId={selectedId} />
-      <Swarm sim={sim} layout={layout} assets={latestAssets} flashes={flashes}
+      <Swarm sim={sim} layout={layout} assets={latestAssets} flashes={flashes} paused={paused}
         network={props.network} news={props.news} screening={props.screening} message={props.message} onFocus={props.onCore} />
 
       {selected && (

@@ -24,12 +24,11 @@ export const BASE_HALF_DEPTH = 1.3;
 export const APRON_Z = 9.2;
 export const WORLD_MARGIN = 6;
 export const DOCK_Z = 8.7;
-export const DOCK_PITCH = 0.6;
-const DOCK_COLUMNS = [-2.2, -1.72, 1.72, 2.2];
+const DOCK_COLUMNS = [-2.1, -1.5, -0.9, -0.3, 0.3, 0.9, 1.5, 2.1];
 
-/** Parking bay `slot` of a zone: four tidy files along the corridor edges, clear of walking traffic. */
+/** Parking bay `slot` of a zone: eight compact files along the corridor, clear of walking traffic. */
 export function dockPoint(zone: Zone, slot: number): Point {
-  return [zone.corridorX + DOCK_COLUMNS[slot % 4]!, zone.side * (DOCK_Z + Math.floor(slot / 4) * DOCK_PITCH)];
+  return [zone.corridorX + DOCK_COLUMNS[slot % DOCK_COLUMNS.length]!, zone.side * (DOCK_Z + Math.floor(slot / DOCK_COLUMNS.length) * 0.26)];
 }
 
 export type Point = [number, number];
@@ -67,9 +66,14 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
       runs.push({ category, start: i, count: 1 });
     }
   });
+  const completeRuns = CATEGORIES.map((category) => runs.find((run) => run.category === category.id) ?? {
+    category: category.id,
+    start: total,
+    count: 0,
+  });
   // Balance the two sides of the avenue by width.
   const rows: { side: -1 | 1; width: number; runs: typeof runs }[] = [{ side: -1, width: 0, runs: [] }, { side: 1, width: 0, runs: [] }];
-  for (const run of runs) {
+  for (const run of completeRuns) {
     const row = rows[0]!.width <= rows[1]!.width ? rows[0]! : rows[1]!;
     const columns = zoneColumns(Math.ceil(run.count / BLOCK_CAPACITY));
     row.width += (row.runs.length ? ZONE_GAP : 0) + CORRIDOR + zoneWidth(columns);
