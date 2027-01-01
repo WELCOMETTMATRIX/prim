@@ -21,7 +21,7 @@ export type Reading = { token: number; price: number; change: number; delta: num
 export type BaseState = { queued: number; delivered: number; failed: number; outbox: number; received: number; readings: Reading[]; uplinkTimer: number; lastOrderAt: number };
 export type CoreState = { sent: number; processed: number; failed: number; packetsOut: number; packetsIn: number; headlines: number; nodeReports: number };
 
-const ROUTE_POINTS = 5;
+const ROUTE_POINTS = 10;
 function mulberry(seed: number) {
   let a = seed >>> 0;
   return () => {
@@ -33,25 +33,41 @@ function mulberry(seed: number) {
   };
 }
 
-/** Spiders per zone: more for larger zones (by square root), within `minimum`..`maximum`. */
-export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 4, maximum = 512): number[] {
+/**
+ * Spiders per sector: every sector gets at least `minimum` workers (the total budget outranks
+ * that floor when it is too small), the rest follows sector size up to `maximum` parking bays.
+ */
+export function allocateSpiders(layout: WorldLayout, budget: number, minimum = 50, maximum = 512): number[] {
   if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError("Spider budget must be a non-negative integer");
-  const limit = budget;
   const cap = Math.max(0, Math.floor(maximum));
   const floor = Math.max(0, Math.min(cap, Math.floor(minimum)));
-  const weights = layout.zones.map((zone) => Math.sqrt(Math.max(1, zone.count)));
-  if (limit > weights.length * cap) throw new RangeError(`Spider budget ${limit} exceeds the ${weights.length * cap} worker sector capacity`);
-  const out = weights.map(() => 0);
-  let remaining = Math.min(limit, weights.length * cap);
+  const zones = layout.zones;
+  if (budget > zones.length * cap) throw new RangeError(`Spider budget ${budget} exceeds the ${zones.length * cap} worker sector capacity`);
+  const out = zones.map(() => 0);
+  let remaining = budget;
   // The total budget outranks the preferred minimum when there are too many zones.
   for (let round = 0; round < floor && remaining; round++) {
     for (let i = 0; i < out.length && remaining; i++) { out[i] = out[i]! + 1; remaining--; }
   }
-  while (remaining) {
-    let chosen = -1, best = -Infinity;
-    weights.forEach((weight, i) => { const priority = out[i]! < cap ? weight / (out[i]! + 1) : -Infinity; if (priority > best) { best = priority; chosen = i; } });
-    if (chosen < 0) break;
-    out[chosen] = out[chosen]! + 1; remaining--;
+  const weight = (i: number) => Math.max(1, zones[i]!.count);
+  while (remaining > 0) {
+    const active = out.map((_, i) => i).filter((i) => out[i]! < cap);
+    if (!active.length) break;
+    const before = remaining;
+    const total = active.reduce((sum, i) => sum + weight(i), 0);
+    const shares = active.map((i) => ({ i, share: (remaining * weight(i)) / total }));
+    for (const { i, share } of shares) {
+      const take = Math.min(cap - out[i]!, Math.floor(share));
+      out[i] = out[i]! + take;
+      remaining -= take;
+    }
+    // Leftover seats go to the sectors with the largest fractional share.
+    const order = shares.map(({ i, share }) => ({ i, rest: share - Math.floor(share) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+    for (const { i } of order) {
+      if (!remaining) break;
+      if (out[i]! < cap) { out[i] = out[i]! + 1; remaining--; }
+    }
+    if (remaining === before) break;
   }
   return out;
 }
@@ -222,13 +238,38 @@ export class SwarmSim {
     this.setRoute(s, points);
   }
 
-  private dispatch(s: number, zoneIndex: number) {
+  /**
+   * Stalest pending chip in any sector, so an idle spider in one sector can collect for another.
+   * The spider's own sector wins ties, then the closest sector; every sector's queue is sorted
+   * longest-unvisited first, so its head is that sector's stalest chip.
+   */
+  private nextWork(spiderZone: number, x: number, z: number): number {
+    let chosen = -1;
+    let bestAge = Infinity;
+    let bestCost = Infinity;
+    for (let zi = 0; zi < this.queues.length; zi++) {
+      const queue = this.queues[zi]!;
+      if (!queue.length) continue;
+      const age = this.lastVisit[queue[0]!]!;
+      if (age > bestAge) continue;
+      const zone = this.layout.zones[zi]!;
+      const cost = zi === spiderZone ? -1 : Math.abs(zone.base[0] - x) + Math.abs(zone.base[1] - z);
+      if (age < bestAge) { chosen = zi; bestAge = age; bestCost = cost; }
+      else if (cost < bestCost) { chosen = zi; bestCost = cost; }
+    }
+    return chosen;
+  }
+
+  private dispatch(s: number) {
+    const spiderZone = this.zone[s]!;
+    const zoneIndex = this.nextWork(spiderZone, this.x[s]!, this.z[s]!);
+    if (zoneIndex < 0) return false;
     const queue = this.queues[zoneIndex]!;
     const token = queue.shift();
     if (token === undefined) return false;
     this.bases[zoneIndex]!.queued = queue.length;
     this.target[s] = token;
-    this.setRoute(s, spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!));
+    this.setRoute(s, spiderRoute(this.layout, token, [this.x[s]!, this.z[s]!], this.lateral[s]!, spiderZone));
     this.state[s] = SpiderState.Outbound;
     return true;
   }
@@ -259,19 +300,18 @@ export class SwarmSim {
 
   private stepSpider(s: number, dt: number) {
     const zoneIndex = this.zone[s]!;
-    const zone = this.layout.zones[zoneIndex]!;
     const base = this.bases[zoneIndex]!;
     let walking = false;
     switch (this.state[s]) {
       case SpiderState.Idle: {
-        if (!this.dispatch(s, zoneIndex)) {
+        if (!this.dispatch(s)) {
           this.state[s] = SpiderState.Patrolling;
           this.setPatrolRoute(s, zoneIndex);
         }
         break;
       }
       case SpiderState.Patrolling:
-        if (this.dispatch(s, zoneIndex)) break;
+        if (this.dispatch(s)) break;
         walking = true;
         if (this.walk(s, dt, this.speed[s]!)) {
           this.patrolIndex[s] = (this.patrolIndex[s]! + 1) % 4;
@@ -283,12 +323,13 @@ export class SwarmSim {
         if (this.walk(s, dt, this.speed[s]!)) { this.state[s] = SpiderState.Collecting; this.timer[s] = COLLECT_SECONDS; }
         break;
       case SpiderState.Collecting: {
-        this.turn(s, zone.side > 0 ? 0 : Math.PI, dt);
-        if ((this.timer[s]! -= dt) > 0) break;
         const token = this.target[s]!;
+        const tokenZone = this.layout.zones[this.layout.zoneOf[token] ?? 0]!;
+        this.turn(s, tokenZone.side > 0 ? 0 : Math.PI, dt);
+        if ((this.timer[s]! -= dt) > 0) break;
         this.carried[s] = this.price[token]!;
         this.carriedChange[s] = this.change[token]!;
-        const back = spiderRoute(this.layout, token, [this.dockX[s]!, this.dockZ[s]!], -this.lateral[s]!).reverse();
+        const back = spiderRoute(this.layout, token, [this.dockX[s]!, this.dockZ[s]!], -this.lateral[s]!, zoneIndex).reverse();
         this.setRoute(s, back);
         // Start from where the spider stands, not from the mirrored port.
         this.route[s * ROUTE_POINTS * 2] = this.x[s]!; this.route[s * ROUTE_POINTS * 2 + 1] = this.z[s]!;
@@ -316,9 +357,11 @@ export class SwarmSim {
         this.pending[token] = 0;
         // Revisit actual quotes continuously, behind all outstanding first visits.
         if (Number.isFinite(this.price[token]!)) {
+          const tokenZone = this.layout.zoneOf[token] ?? 0;
           this.pending[token] = 1;
-          this.queues[zoneIndex]!.push(token);
-          base.queued = this.queues[zoneIndex]!.length;
+          const queue = this.queues[tokenZone]!;
+          queue.push(token);
+          this.bases[tokenZone]!.queued = queue.length;
         }
         this.target[s] = -1; this.routeLength[s] = 0; this.routeIndex[s] = 0; this.timer[s] = this.random();
         this.state[s] = SpiderState.Idle;

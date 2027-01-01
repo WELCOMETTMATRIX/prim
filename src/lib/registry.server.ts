@@ -125,6 +125,8 @@ export function buildRegistry(tickers: TickerRow[], tagsByCoin: Map<string, stri
       excludedById.set(row.id, result.reason);
       continue;
     }
+    // Watchlisted rows stay on record; remember why they are unverified.
+    if (!result.verified) excludedById.set(row.id, `watch:${result.reason}`);
     const type = classify(tags, row.id);
     const category = result.verified ? type : "watch";
     const info = categoryInfo(category);

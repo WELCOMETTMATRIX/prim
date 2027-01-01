@@ -36,7 +36,8 @@ function adaptiveSpiderBudget() {
   const cores = navigator.hardwareConcurrency || 4;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
   const constrained = window.matchMedia("(any-pointer: coarse)").matches || cores <= 4 || memory <= 4;
-  return constrained ? Math.max(512, Math.min(2048, cores * 256)) : DESKTOP_SPIDER_BUDGET;
+  // Never drop below the 50-worker floor every sector is staffed with.
+  return constrained ? Math.max(600, Math.min(2048, cores * 256)) : DESKTOP_SPIDER_BUDGET;
 }
 
 export default function PrismApp() {

@@ -7,7 +7,7 @@ export function IntelligenceShell({ children }: { children: React.ReactNode }) {
   return <main className="min-h-svh bg-background text-foreground"><div className="mx-auto max-w-6xl px-5 py-8 sm:px-10 sm:py-12">
     <nav className="mb-12 flex flex-wrap items-center justify-between gap-5 border-b border-border pb-6" aria-label="Intelligence navigation">
       <Link to="/" className="flex items-center gap-3 font-mono text-sm tracking-widest text-primary"><ShieldCheck className="size-5" /> PRISM / INTELLIGENCE</Link>
-      <div className="flex flex-wrap gap-5 text-sm text-muted-foreground"><Link to="/tokens">Token catalog</Link><Link to="/discover">On-chain discovery</Link><Link to="/docs">API & SDK</Link></div>
+      <div className="flex flex-wrap gap-5 text-sm text-muted-foreground"><Link to="/tokens">Token catalog</Link><Link to="/docs">API & SDK</Link></div>
     </nav>{children}<footer className="mt-16 border-t border-border pt-6 text-xs leading-relaxed text-muted-foreground">Rule-based evidence, not financial advice or a security audit. Missing data is not a clean bill of health. No account required. Monitoring runs while this page is open; history is session-only.</footer>
   </div></main>;
 }
