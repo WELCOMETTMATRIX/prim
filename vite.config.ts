@@ -15,4 +15,12 @@ export default defineConfig({
     // nitro/vite builds from this
     server: { entry: "server" },
   },
+  // Nitro emits Vercel's Build Output API (.vercel/output); Lovable builds keep their own preset.
+  nitro: { preset: "vercel" },
+  vite: {
+    server: {
+      // Preview proxies reach the dev server by a sandbox hostname; localhost is always allowed.
+      allowedHosts: [".vercel.run", ".vercel.app", ".v0.app", ".v0.dev"],
+    },
+  },
 });

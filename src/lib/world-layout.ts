@@ -24,6 +24,8 @@ export const BASE_HALF_DEPTH = 1.3;
 export const APRON_Z = 9.2;
 export const WORLD_MARGIN = 6;
 export const DOCK_Z = 8.7;
+/** Service lane between the station bases and the parking bays: traffic crosses sectors along it. */
+export const SERVICE_LANE_Z = 8.45;
 const DOCK_COLUMNS = [-2.1, -1.5, -0.9, -0.3, 0.3, 0.9, 1.5, 2.1];
 
 /** Parking bay `slot` of a zone: eight compact files along the corridor, clear of walking traffic. */
@@ -41,6 +43,8 @@ export type Cable = { zone: number; points: Point[]; length: number };
 export type WorldLayout = {
   total: number; positions: Float32Array; zoneOf: Uint8Array;
   zones: Zone[]; blocks: Block[]; cables: Cable[]; hub: Point; width: number; depth: number;
+  /** Base-free, core-clear columns where a spider can cross the avenue between the two sides. */
+  crossings: number[];
 };
 
 /** Larger zones spread sideways so no zone runs far deeper than its neighbours. */
@@ -116,7 +120,38 @@ export function buildWorldLayout(categories: readonly CategoryId[]): WorldLayout
   }
   const width = Math.max(40, ...rows.map((r) => r.width)) + WORLD_MARGIN * 2;
   const depth = (AVENUE_HALF + Math.max(BLOCK_D, maxDepth) + WORLD_MARGIN) * 2;
-  return { total, positions, zoneOf, zones, blocks, cables: buildCables(zones), hub: [0, 0], width, depth };
+  return { total, positions, zoneOf, zones, blocks, cables: buildCables(zones), hub: [0, 0], width, depth, crossings: buildCrossings(zones, width) };
+}
+
+/** The core pad plus every station base footprint; a crossing column must clear all of them. */
+const CORE_CLEARANCE = 4.2;
+const BASE_CLEARANCE = 2.3;
+const CROSSING_MIN_GAP = 1.2;
+
+function buildCrossings(zones: Zone[], width: number): number[] {
+  const edge = width / 2 - 1.5;
+  const blocked: [number, number][] = [[-CORE_CLEARANCE, CORE_CLEARANCE], ...zones.map((zone): [number, number] => [zone.corridorX - BASE_CLEARANCE, zone.corridorX + BASE_CLEARANCE])];
+  blocked.sort((a, b) => a[0] - b[0]);
+  const columns: number[] = [];
+  let cursor = -edge;
+  for (const [lo, hi] of blocked) {
+    if (lo - cursor >= CROSSING_MIN_GAP) columns.push((cursor + lo) / 2);
+    cursor = Math.max(cursor, hi);
+  }
+  if (edge - cursor >= CROSSING_MIN_GAP) columns.push((cursor + edge) / 2);
+  if (!columns.length) columns.push(-edge, edge);
+  return columns;
+}
+
+/** Crossing column that keeps a trip closest to both sectors it connects. */
+function nearestCrossing(layout: WorldLayout, fromX: number, toX: number): number {
+  let best = layout.crossings[0] ?? 0;
+  let bestCost = Infinity;
+  for (const column of layout.crossings) {
+    const cost = Math.abs(column - fromX) + Math.abs(column - toX);
+    if (cost < bestCost) { bestCost = cost; best = column; }
+  }
+  return best;
 }
 
 /**
@@ -175,17 +210,28 @@ export function laneZ(layout: WorldLayout, index: number) {
 /**
  * Walking route from a zone's apron to a chip: along the corridor, along the row lane,
  * then a short step to the chip's edge. `lateral` (-1..1) shifts the walker inside the
- * lane so opposing traffic keeps to its own side.
+ * lane so opposing traffic keeps to its own side. With `fromZoneIndex` pointing at another
+ * sector, the route first leaves its own corridor along the avenue service lane, crosses
+ * the centre only at a base-free column, and then enters the chip's own corridor.
  */
-export function spiderRoute(layout: WorldLayout, index: number, from: Point, lateral: number): Point[] {
+export function spiderRoute(layout: WorldLayout, index: number, from: Point, lateral: number, fromZoneIndex = layout.zoneOf[index] ?? 0): Point[] {
   const zone = layout.zones[layout.zoneOf[index] ?? 0]!;
+  const origin = layout.zones[fromZoneIndex] ?? zone;
   const [x, z] = chipPosition(layout, index);
   const lane = laneZ(layout, index);
   const shift = Math.max(-1, Math.min(1, lateral));
   const corridorX = zone.corridorX + shift * 1.4;
   const laneOffset = lane - zone.side * shift * 0.07;
   const portX = x + shift * 0.3;
-  return [from, [corridorX, laneOffset], [portX, laneOffset], [portX, lane + zone.side * 0.09]];
+  const port: Point = [portX, lane + zone.side * 0.09];
+  if (origin.index === zone.index) return [from, [corridorX, laneOffset], [portX, laneOffset], port];
+  const points: Point[] = [from, [origin.corridorX + shift * 1.4, origin.side * SERVICE_LANE_Z]];
+  if (origin.side !== zone.side) {
+    const crossX = nearestCrossing(layout, origin.corridorX, zone.corridorX);
+    points.push([crossX, origin.side * SERVICE_LANE_Z], [crossX, zone.side * SERVICE_LANE_Z]);
+  }
+  points.push([corridorX, zone.side * SERVICE_LANE_Z], [corridorX, laneOffset], [portX, laneOffset], port);
+  return points;
 }
 
 /** True when a point lies on a chip package (with `pad` extra clearance). */

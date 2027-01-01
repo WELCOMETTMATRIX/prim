@@ -11,6 +11,7 @@ export async function tokenDetail(id: string) {
     if (!token) throw new Error("Token is not in the registry");
     return {
       id, name: token.name, symbol: token.symbol, type: "token", network: "Not reported by provider", contracts: [], links: [], source: "CoinLore", fetchedAt: registry.fetchedAt,
+      screeningFetchedAt: registry.fetchedAt,
       warning: registry.warning ?? null, stale: registry.stale ?? false,
       verified: false, watchReason: token.watchReason, excludedReason: null,
       category: { id: token.category, label: token.categoryLabel, group: token.group }, trust: token.trust, onChain: [], dexLiquidity: null,
@@ -23,6 +24,7 @@ export async function tokenDetail(id: string) {
     return {
       id, name: listed.name, symbol: listed.symbol, type: "unknown", network: "Not available",
       contracts: [], links: [], source: listed.provider, fetchedAt: registry!.fetchedAt,
+      screeningFetchedAt: registry!.fetchedAt,
       warning: "Token metadata unavailable; showing the screened registry record. No contract or links are invented.",
       stale: registry?.stale ?? false, verified: listed.verified, watchReason: listed.watchReason, excludedReason: null,
       category: { id: listed.category, label: listed.categoryLabel, group: listed.group },
