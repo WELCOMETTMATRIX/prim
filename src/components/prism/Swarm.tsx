@@ -31,9 +31,11 @@ function merge(parts: THREE.BufferGeometry[]) {
 }
 
 /** The walking spiders: one instanced mesh, legs animated on the GPU from the distance each has walked. */
-function Spiders({ sim }: { sim: SwarmSim }) {
+function Spiders({ sim, onSpider }: { sim: SwarmSim; onSpider: (index: number) => void }) {
   const mesh = useRef<THREE.InstancedMesh>(null);
   const shadows = useRef<THREE.InstancedMesh>(null);
+  const picker = useRef<THREE.InstancedMesh>(null);
+  const { gl } = useThree();
   const resources = useMemo(() => {
     const geometry = spiderGeometry();
     const anim = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, sim.count) * 3), 3);
@@ -46,13 +48,13 @@ function Spiders({ sim }: { sim: SwarmSim }) {
     gradient.addColorStop(0, "rgba(0,0,0,0.62)"); gradient.addColorStop(0.55, "rgba(0,0,0,0.28)"); gradient.addColorStop(1, "rgba(0,0,0,0)");
     c.fillStyle = gradient; c.fillRect(0, 0, 128, 128);
     const blob = new THREE.CanvasTexture(canvas);
-    return { geometry, anim, material: spiderMaterial(), blob, shadowGeometry: new THREE.PlaneGeometry(0.52, 0.6).rotateX(-Math.PI / 2) };
+    return { geometry, anim, material: spiderMaterial(), blob, shadowGeometry: new THREE.PlaneGeometry(0.52, 0.6).rotateX(-Math.PI / 2), pickGeometry: new THREE.CircleGeometry(0.5, 10).rotateX(-Math.PI / 2) };
   }, [sim]);
-  useEffect(() => () => { resources.geometry.dispose(); resources.material.dispose(); resources.blob.dispose(); resources.shadowGeometry.dispose(); }, [resources]);
+  useEffect(() => () => { resources.geometry.dispose(); resources.material.dispose(); resources.blob.dispose(); resources.shadowGeometry.dispose(); resources.pickGeometry.dispose(); }, [resources]);
   useFrame(() => {
-    const spiders = mesh.current, blobs = shadows.current;
-    if (!spiders || !blobs) return;
-    const m = spiders.instanceMatrix.array as Float32Array, b = blobs.instanceMatrix.array as Float32Array, a = resources.anim.array as Float32Array;
+    const spiders = mesh.current, blobs = shadows.current, picks = picker.current;
+    if (!spiders || !blobs || !picks) return;
+    const m = spiders.instanceMatrix.array as Float32Array, b = blobs.instanceMatrix.array as Float32Array, p = picks.instanceMatrix.array as Float32Array, a = resources.anim.array as Float32Array;
     for (let s = 0; s < sim.count; s++) {
       const cos = Math.cos(sim.heading[s]!), sin = Math.sin(sim.heading[s]!), o = s * 16;
       m[o] = cos; m[o + 1] = 0; m[o + 2] = -sin; m[o + 3] = 0;
@@ -61,17 +63,61 @@ function Spiders({ sim }: { sim: SwarmSim }) {
       m[o + 12] = sim.x[s]!; m[o + 13] = 0; m[o + 14] = sim.z[s]!; m[o + 15] = 1;
       for (let k = 0; k < 16; k++) b[o + k] = m[o + k]!;
       b[o + 13] = 0.006;
+      // Invisible pick disc: a worker is easy to click and easy to tap without hiding the floor.
+      p[o] = 1; p[o + 5] = 1; p[o + 10] = 1; p[o + 15] = 1;
+      p[o + 12] = sim.x[s]!; p[o + 13] = 0.02; p[o + 14] = sim.z[s]!;
       a[s * 3] = sim.gait[s]!; a[s * 3 + 1] = sim.moving[s]!; a[s * 3 + 2] = sim.carry[s]!;
     }
-    spiders.instanceMatrix.needsUpdate = true; blobs.instanceMatrix.needsUpdate = true; resources.anim.needsUpdate = true;
+    spiders.instanceMatrix.needsUpdate = true; blobs.instanceMatrix.needsUpdate = true; picks.instanceMatrix.needsUpdate = true; resources.anim.needsUpdate = true;
   });
   if (!sim.count) return null;
+  const click = (event: ThreeEvent<MouseEvent>) => {
+    if (event.delta > 5 || event.instanceId === undefined) return;
+    event.stopPropagation();
+    onSpider(event.instanceId);
+  };
   return (
     <group name="spiders">
       <instancedMesh ref={shadows} args={[resources.shadowGeometry, undefined, sim.count]} frustumCulled={false} raycast={() => null}>
         <meshBasicMaterial map={resources.blob} transparent depthWrite={false} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} />
       </instancedMesh>
       <instancedMesh ref={mesh} args={[resources.geometry, resources.material, sim.count]} frustumCulled={false} raycast={() => null} />
+      <instancedMesh
+        ref={picker}
+        args={[resources.pickGeometry, undefined, sim.count]}
+        frustumCulled={false}
+        onClick={click}
+        onPointerOver={(event) => { event.stopPropagation(); gl.domElement.style.cursor = "pointer"; }}
+        onPointerOut={() => { if (gl.domElement.style.cursor === "pointer") gl.domElement.style.cursor = ""; }}
+      >
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/** Marks the inspected worker on the floor without touching the pipeline that drives it. */
+function SpiderBeacon({ sim, index }: { sim: SwarmSim; index: number }) {
+  const ring = useRef<THREE.Mesh>(null);
+  const beam = useRef<THREE.Mesh>(null);
+  useFrame(() => {
+    if (!ring.current || !beam.current || index >= sim.count) return;
+    const x = sim.x[index]!, z = sim.z[index]!;
+    ring.current.position.set(x, 0.024, z);
+    ring.current.scale.setScalar(1 + Math.sin(sim.time * 3.4) * 0.1);
+    beam.current.position.set(x, 0.55, z);
+    beam.current.rotation.y = sim.time * 0.8;
+  });
+  return (
+    <group name="spider-beacon">
+      <mesh ref={ring} rotation-x={-Math.PI / 2} raycast={() => null}>
+        <ringGeometry args={[0.46, 0.53, 40]} />
+        <meshBasicMaterial color={SCENE.amber} toneMapped={false} transparent opacity={0.95} depthWrite={false} />
+      </mesh>
+      <mesh ref={beam} raycast={() => null}>
+        <cylinderGeometry args={[0.012, 0.012, 1.1, 5, 1, true]} />
+        <meshBasicMaterial color={SCENE.amber} toneMapped={false} transparent opacity={0.32} depthWrite={false} />
+      </mesh>
     </group>
   );
 }
@@ -337,30 +383,52 @@ function Core({ sim, network, news, screening, message, onFocus }: {
 }
 
 /** Advances the pipeline once per frame and draws everything that belongs to it. */
-export function Swarm({ sim, layout, assets, flashes, paused, network, news, screening, message, onFocus }: {
+export function Swarm({ sim, layout, assets, flashes, network, news, screening, message, onFocus, selectedSpider, onSpider }: {
   sim: SwarmSim; layout: WorldLayout; assets: RefObject<MarketAsset[]>; flashes: { current: number[] };
-  paused: boolean;
   network: RefObject<NetworkFeed | undefined>; news: RefObject<NewsFeed | undefined>; screening: RefObject<Screening | null>;
   message: RefObject<string>; onFocus: () => void;
+  selectedSpider: number | null; onSpider: (index: number) => void;
 }) {
-  // Priority -1: the simulation moves before any component reads it this frame.
-  useFrame((_, delta) => {
-    if (!document.hidden) sim.step(delta, paused);
-    if (sim.sampled.length) { flashes.current.push(...sim.sampled); sim.sampled.length = 0; }
+  // Priority -1 so a frame starts from the current state. The pipeline itself is driven by a
+  // wall-clock timer in PrismApp: frames draw the swarm, they never pace it.
+  useFrame(() => {
+    if (sim.sampled.length) {
+      flashes.current.push(...sim.sampled.slice(-64));
+      sim.sampled.length = 0;
+    }
   }, -1);
+  const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
   useEffect(() => {
     if (!import.meta.env.DEV) return;
-    // Development only: fast-forward the pipeline for visual checks.
-    Object.assign(window, { __prismSim: (seconds: number) => { for (let t = 0; t < Math.min(600, seconds); t += 0.05) sim.step(0.05); return sim.totals(); } });
-    return () => { delete (window as unknown as { __prismSim?: unknown }).__prismSim; };
-  }, [sim]);
+    // Development only: fast-forward the pipeline, and locate a worker on screen for audits.
+    Object.assign(window, {
+      __prismSim: (seconds: number) => { for (let t = 0; t < Math.min(600, seconds); t += 0.05) sim.step(0.05); return sim.totals(); },
+      __prismSpiderScreen: (index: number) => {
+        const point = new THREE.Vector3(sim.x[index]!, 0.12, sim.z[index]!).project(camera);
+        return {
+          x: Math.round((point.x * 0.5 + 0.5) * size.width),
+          y: Math.round((-point.y * 0.5 + 0.5) * size.height),
+          state: sim.state[index]!,
+        };
+      },
+    });
+    return () => {
+      const host = window as unknown as { __prismSim?: unknown; __prismSpiderScreen?: unknown };
+      delete host.__prismSim;
+      delete host.__prismSpiderScreen;
+    };
+  }, [sim, camera, size]);
   return (
     <group name="swarm">
       <Cables sim={sim} layout={layout} />
       <Bases sim={sim} layout={layout} assets={assets} />
       <Core sim={sim} network={network} news={news} screening={screening} message={message} onFocus={onFocus} />
-      <Spiders sim={sim} />
+      <Spiders sim={sim} onSpider={onSpider} />
       <PeerLinks sim={sim} />
+      {selectedSpider !== null && selectedSpider < sim.count && (
+        <SpiderBeacon key={selectedSpider} sim={sim} index={selectedSpider} />
+      )}
     </group>
   );
 }

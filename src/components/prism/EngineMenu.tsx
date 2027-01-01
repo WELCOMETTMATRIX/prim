@@ -142,7 +142,7 @@ export function EngineMenu(props: Props) {
             <Button variant={props.mode === "tour" ? "default" : "outline"} onClick={act(() => props.onMode(props.mode === "tour" ? "orbit" : "tour"))}><Compass aria-hidden="true" /> Auto tour</Button>
             <Button variant="outline" className="col-span-2" onClick={props.onPause}>{props.paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {props.paused ? "Resume motion" : "Pause motion"}</Button>
           </div>
-          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">Drag to look, scroll or pinch to zoom, W A S D to move. Click a chip for its live chart, trust checks and contracts.</p>
+          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">Drag to look, scroll or pinch to zoom, W A S D to move, I cycles spider dossiers. Click a chip for its live chart, trust checks and contracts, or a spider for its live record.</p>
         </section>
 
         <section className="border-b border-border p-6" aria-label="Trust screening">

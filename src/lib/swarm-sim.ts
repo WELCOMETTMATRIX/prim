@@ -1,3 +1,4 @@
+import type { CategoryId } from "./trust";
 import {
   dockPoint,
   onChip,
@@ -66,6 +67,54 @@ export type CoreState = {
   packetsIn: number;
   headlines: number;
   nodeReports: number;
+};
+
+/** How many recent quotes a worker remembers and can pass on to its neighbours. */
+const KNOWLEDGE_SIZE = 4;
+
+/** Everything one worker is doing and everything it has collected, for its dossier. */
+export type SpiderReport = {
+  index: number;
+  category: CategoryId;
+  bay: number;
+  state: SpiderState;
+  target: number;
+  trips: number;
+  relayed: number;
+  knowledge: Reading[];
+  lastToken: number;
+  lastPrice: number;
+  lastChange: number;
+  lastDelta: number;
+  lastAt: number;
+  distance: number;
+  time: number;
+};
+
+export type SwarmSnapshot = {
+  version: 1;
+  zones: CategoryId[];
+  time: number;
+  core: CoreState;
+  exchanges: number;
+  bases: { delivered: number; failed: number; received: number; readings: Reading[] }[];
+  samples: { index: number; lastSample: number; lastVisit: number }[];
+  spiders: {
+    category: CategoryId;
+    bay: number;
+    x: number;
+    z: number;
+    heading: number;
+    gait: number;
+    trips: number;
+    relayed: number;
+    lastToken: number;
+    lastPrice: number;
+    lastChange: number;
+    lastDelta: number;
+    lastAt: number;
+    knowledge: Reading[];
+  }[];
 };
 
 const ROUTE_POINTS = 10;
@@ -152,6 +201,17 @@ export class SwarmSim {
   readonly state: Uint8Array;
   readonly zone: Uint8Array;
   readonly target: Int32Array;
+  /** Samples this worker has delivered to its base. */
+  readonly trips: Uint32Array;
+  /** Quotes this worker picked up from a neighbour. */
+  readonly relayed: Uint32Array;
+  readonly lastToken: Int32Array;
+  readonly lastPrice: Float64Array;
+  readonly lastChange: Float32Array;
+  readonly lastDelta: Float32Array;
+  readonly lastAt: Float32Array;
+  /** Newest quotes this worker can pass on: its own samples and what neighbours told it. */
+  private readonly knowledge: Reading[][];
   private readonly speed: Float32Array;
   private readonly lateral: Float32Array;
   private readonly timer: Float32Array;
@@ -217,6 +277,14 @@ export class SwarmSim {
     this.state = new Uint8Array(n);
     this.zone = new Uint8Array(n);
     this.target = new Int32Array(n).fill(-1);
+    this.trips = new Uint32Array(n);
+    this.relayed = new Uint32Array(n);
+    this.lastToken = new Int32Array(n).fill(-1);
+    this.lastPrice = new Float64Array(n).fill(NaN);
+    this.lastChange = new Float32Array(n).fill(NaN);
+    this.lastDelta = new Float32Array(n).fill(0);
+    this.lastAt = new Float32Array(n).fill(-1);
+    this.knowledge = Array.from({ length: n }, () => []);
     this.speed = new Float32Array(n);
     this.lateral = new Float32Array(n);
     this.timer = new Float32Array(n);
@@ -519,6 +587,15 @@ export class SwarmSim {
         if ((this.timer[s]! -= dt) > 0) break;
         this.carried[s] = this.price[token]!;
         this.carriedChange[s] = this.change[token]!;
+        // The spider itself now knows this quote and can pass it to the crew it walks past.
+        const seen = this.lastSample[token]!;
+        this.learn(s, {
+          token,
+          price: this.carried[s]!,
+          change: this.carriedChange[s]!,
+          delta: Number.isFinite(seen) && seen > 0 ? (this.carried[s]! / seen - 1) * 100 : 0,
+          at: this.time,
+        });
         const back = spiderRoute(
           this.layout,
           token,
@@ -547,19 +624,26 @@ export class SwarmSim {
         const price = this.carried[s]!;
         if (Number.isFinite(price)) {
           const previous = this.lastSample[token]!;
-          base.readings.unshift({
+          const reading: Reading = {
             token,
             price,
             change: this.carriedChange[s]!,
             delta: Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : 0,
             at: this.time,
-          });
+          };
+          base.readings.unshift(reading);
           if (base.readings.length > 6) base.readings.length = 6;
           this.lastSample[token] = price;
           this.lastVisit[token] = this.time;
           this.sampled.push(token);
           base.delivered++;
           base.outbox++;
+          this.trips[s]!++;
+          this.lastToken[s] = token;
+          this.lastPrice[s] = price;
+          this.lastChange[s] = reading.change;
+          this.lastDelta[s] = reading.delta;
+          this.lastAt[s] = this.time;
         } else {
           base.failed++;
           this.core.failed++;
@@ -667,7 +751,30 @@ export class SwarmSim {
     }
   }
 
-  /** Local telemetry exchanges: bounded, same-zone, actual samples only. No duplicate deliveries. */
+  /** Newest quote for `token` this worker knows, if any. */
+  private knows(spider: number, token: number) {
+    return this.knowledge[spider]!.find((reading) => reading.token === token);
+  }
+  private learn(spider: number, reading: Reading) {
+    const cache = this.knowledge[spider]!;
+    const seen = cache.findIndex((known) => known.token === reading.token);
+    if (seen >= 0) cache.splice(seen, 1);
+    cache.unshift(reading);
+    if (cache.length > KNOWLEDGE_SIZE) cache.length = KNOWLEDGE_SIZE;
+  }
+  /** True when the reading is news to this worker: a token it never heard, or a fresher price. */
+  private isNews(spider: number, reading: Reading) {
+    const known = this.knows(spider, reading.token);
+    if (!known) return true;
+    if (known.price !== reading.price) return reading.at - known.at > 0.5;
+    return reading.at - known.at > 8;
+  }
+
+  /**
+   * Swarm intel mesh: workers in the same sector trade what they know, so a quote sampled by one
+   * worker reaches the whole crew within a few hops. Only real samples travel this way; work
+   * orders and results still go through the base, the cable and the core.
+   */
   private stepPeers(dt: number) {
     for (let i = this.peerLinks.length - 1; i >= 0; i--) {
       if (this.time - this.peerLinks[i]!.at > 0.6) this.peerLinks.splice(i, 1);
@@ -690,9 +797,8 @@ export class SwarmSim {
       bucket.push(spider);
     }
     for (let from = 0; from < this.count; from++) {
-      if (this.state[from] !== SpiderState.Returning || !Number.isFinite(this.carried[from]!))
-        continue;
-      const token = this.target[from]!;
+      const said = this.knowledge[from]!;
+      if (!said.length) continue;
       const cellX = Math.floor(this.x[from]! / 1.8);
       const cellZ = Math.floor(this.z[from]! / 1.8);
       let exchanged = false;
@@ -704,27 +810,164 @@ export class SwarmSim {
             if (from === to || this.zone[from] !== this.zone[to]) continue;
             if (Math.hypot(this.x[from]! - this.x[to]!, this.z[from]! - this.z[to]!) > 1.8)
               continue;
-            const known = this.peerReadings[to];
-            if (
-              known?.token === token &&
-              known.price === this.carried[from] &&
-              this.time - known.at < 10
-            )
-              continue;
-            const reading = {
-              token,
-              price: this.carried[from]!,
-              change: this.carriedChange[from]!,
-              delta: 0,
-              at: this.time,
-            };
+            const reading = said.find((candidate) => this.isNews(to, candidate));
+            if (!reading) continue;
             this.peerReadings[to] = reading;
+            this.learn(to, reading);
+            this.relayed[to]!++;
             if (this.peerLinks.length < this.count) this.peerLinks.push({ from, to, ...reading });
             this.exchanges++;
             exchanged = true;
             break;
           }
         }
+    }
+  }
+
+  /** Live dossier for one worker: what it is doing and everything it has collected. */
+  report(s: number): SpiderReport {
+    const zoneIndex = this.zone[s]!;
+    let first = s;
+    while (first > 0 && this.zone[first - 1] === zoneIndex) first--;
+    return {
+      index: s,
+      category: this.layout.zones[zoneIndex]!.category,
+      bay: s - first,
+      state: this.state[s] as SpiderState,
+      target: this.target[s]!,
+      trips: this.trips[s]!,
+      relayed: this.relayed[s]!,
+      knowledge: [...this.knowledge[s]!],
+      lastToken: this.lastToken[s]!,
+      lastPrice: this.lastPrice[s]!,
+      lastChange: this.lastChange[s]!,
+      lastDelta: this.lastDelta[s]!,
+      lastAt: this.lastAt[s]!,
+      distance: this.gait[s]!,
+      time: this.time,
+    };
+  }
+
+  /** Everything needed to bring this swarm back after a reload or a rebuilt board. */
+  snapshot(): SwarmSnapshot {
+    const zones = this.layout.zones.map((zone) => zone.category);
+    const spiders: SwarmSnapshot["spiders"] = [];
+    for (let s = 0; s < this.count; s++) {
+      const zoneIndex = this.zone[s]!;
+      let first = s;
+      while (first > 0 && this.zone[first - 1] === zoneIndex) first--;
+      spiders.push({
+        category: zones[zoneIndex]!,
+        bay: s - first,
+        x: this.x[s]!,
+        z: this.z[s]!,
+        heading: this.heading[s]!,
+        gait: this.gait[s]!,
+        trips: this.trips[s]!,
+        relayed: this.relayed[s]!,
+        lastToken: this.lastToken[s]!,
+        lastPrice: this.lastPrice[s]!,
+        lastChange: this.lastChange[s]!,
+        lastDelta: this.lastDelta[s]!,
+        lastAt: this.lastAt[s]!,
+        knowledge: this.knowledge[s]!.map((reading) => ({ ...reading })),
+      });
+    }
+    const samples: SwarmSnapshot["samples"] = [];
+    for (let i = 0; i < this.layout.total; i++)
+      if (Number.isFinite(this.lastSample[i]!) || this.lastVisit[i]! >= 0)
+        samples.push({
+          index: i,
+          lastSample: this.lastSample[i]!,
+          lastVisit: this.lastVisit[i]!,
+        });
+    return {
+      version: 1,
+      zones,
+      time: this.time,
+      core: { ...this.core },
+      exchanges: this.exchanges,
+      bases: this.bases.map((base) => ({
+        delivered: base.delivered,
+        failed: base.failed,
+        received: base.received,
+        readings: base.readings.map((reading) => ({ ...reading })),
+      })),
+      samples,
+      spiders,
+    };
+  }
+
+  /**
+   * Puts a snapshot back into this simulation. Sectors are matched by category and workers by
+   * their bay, so the same crew keeps its record when the board is rebuilt with other tokens.
+   * `mapToken` turns a token index from the snapshot into this board's index, or -1 once the
+   * token is gone. Restored workers carry no half-finished route: the next order arrives over the
+   * cable like any other, so no sample is ever counted twice.
+   */
+  restore(snap: SwarmSnapshot, mapToken: (index: number) => number, keepPositions = false) {
+    if (snap.version !== 1) return;
+    this.time = Math.max(this.time, snap.time);
+    this.core.sent = snap.core.sent;
+    this.core.processed = snap.core.processed;
+    this.core.failed = snap.core.failed;
+    this.core.packetsOut = snap.core.packetsOut;
+    this.core.packetsIn = snap.core.packetsIn;
+    this.core.headlines = snap.core.headlines;
+    this.core.nodeReports = snap.core.nodeReports;
+    this.exchanges = Math.max(this.exchanges, snap.exchanges);
+    const zoneByCategory = new Map(this.layout.zones.map((zone) => [zone.category, zone]));
+    snap.bases.forEach((saved, oldZone) => {
+      const category = snap.zones[oldZone];
+      const zone = category === undefined ? undefined : zoneByCategory.get(category);
+      if (!zone) return;
+      const base = this.bases[zone.index]!;
+      base.delivered = saved.delivered;
+      base.failed = saved.failed;
+      base.received = saved.received;
+      base.readings = saved.readings
+        .map((reading) => ({ ...reading, token: mapToken(reading.token) }))
+        .filter((reading) => reading.token >= 0)
+        .slice(0, 6);
+    });
+    for (const sample of snap.samples) {
+      const token = mapToken(sample.index);
+      if (token < 0 || token >= this.layout.total) continue;
+      this.lastSample[token] = sample.lastSample;
+      this.lastVisit[token] = sample.lastVisit;
+    }
+    const crews = new Map<CategoryId, { first: number; crew: number }>();
+    let cursor = 0;
+    this.layout.zones.forEach((zone, zoneIndex) => {
+      let crew = 0;
+      while (cursor + crew < this.count && this.zone[cursor + crew] === zoneIndex) crew++;
+      crews.set(zone.category, { first: cursor, crew });
+      cursor += crew;
+    });
+    const limitX = this.layout.width / 2 - 0.5;
+    const limitZ = this.layout.depth / 2 - 0.5;
+    for (const saved of snap.spiders) {
+      const group = crews.get(saved.category);
+      if (!group || saved.bay < 0 || saved.bay >= group.crew) continue;
+      const s = group.first + saved.bay;
+      this.trips[s] = saved.trips;
+      this.relayed[s] = saved.relayed;
+      this.lastToken[s] = saved.lastToken < 0 ? -1 : mapToken(saved.lastToken);
+      this.lastPrice[s] = saved.lastPrice;
+      this.lastChange[s] = saved.lastChange;
+      this.lastDelta[s] = saved.lastDelta;
+      this.lastAt[s] = saved.lastAt;
+      this.knowledge[s] = saved.knowledge
+        .map((reading) => ({ ...reading, token: mapToken(reading.token) }))
+        .filter((reading) => reading.token >= 0)
+        .slice(0, KNOWLEDGE_SIZE);
+      if (!keepPositions) continue;
+      if (Math.abs(saved.x) > limitX || Math.abs(saved.z) > limitZ) continue;
+      if (onChip(this.layout, saved.x, saved.z, 0.06)) continue;
+      this.x[s] = saved.x;
+      this.z[s] = saved.z;
+      this.heading[s] = saved.heading;
+      this.gait[s] = saved.gait;
     }
   }
 

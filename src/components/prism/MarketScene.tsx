@@ -72,7 +72,8 @@ function ReadySignal({ onReady }: { onReady: () => void }) {
 
 export type MarketSceneProps = {
   assets: MarketAsset[]; layout: WorldLayout; sim: SwarmSim; view: WorldView;
-  selectedId: string | null; onSelect: (id: string) => void; onClose: () => void; onReady: () => void; onCore: () => void;
+  selectedId: string | null; selectedSpider: number | null; onSelect: (id: string) => void; onSpider: (index: number) => void;
+  onClose: () => void; onReady: () => void; onCore: () => void;
   paused: boolean; resetKey: number; mode: ExplorationMode; tourPlaying: boolean; inputLocked: boolean;
   touchKeys: RefObject<Set<string>>; motion: RefObject<TouchMotion>;
   network: RefObject<NetworkFeed | undefined>; news: RefObject<NewsFeed | undefined>;
@@ -127,8 +128,9 @@ export default function MarketScene(props: MarketSceneProps) {
       <Board layout={layout} assets={assets} />
       <Chips assets={assets} layout={layout} onSelect={props.onSelect} paused={paused} flashes={flashes} />
       <ChipLabels assets={assets} layout={layout} selectedId={selectedId} />
-      <Swarm sim={sim} layout={layout} assets={latestAssets} flashes={flashes} paused={paused}
-        network={props.network} news={props.news} screening={props.screening} message={props.message} onFocus={props.onCore} />
+      <Swarm sim={sim} layout={layout} assets={latestAssets} flashes={flashes}
+        network={props.network} news={props.news} screening={props.screening} message={props.message} onFocus={props.onCore}
+        selectedSpider={props.selectedSpider} onSpider={props.onSpider} />
 
       {selected && (
         <>
